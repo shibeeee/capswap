@@ -32,3 +32,13 @@ jobs:
         run: |
           & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 tests\test.ahk | Out-Host
           exit $LASTEXITCODE
+
+      - name: Take screenshots
+        run: |
+          & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 tests\screenshots.ahk "$env:RUNNER_TEMP\shots" | Out-Host
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots
