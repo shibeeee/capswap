@@ -1,652 +1,703 @@
 ;=============================================================================
-;  Remap
-;  A small, general purpose key remapper for Windows, built on AutoHotkey v2.
+;  Remap: press one key, your program receives another.
 ;
-;  Remaps live in profiles: plain text files in the "profiles" folder, each
-;  one scoped to the programs you choose. A profile is either global or
-;  limited to a list of programs, and it only does anything while one of
-;  those programs is the window you are tabbed into. Several profiles can be
-;  on at once; the profile scoped to the program you are in wins over a
-;  global one when they both claim the same key.
+;  1. Install AutoHotkey v2 from https://www.autohotkey.com/
+;  2. Double click this file.
+;  3. F9 opens the window. F8 turns remapping on and off.
 ;
-;  Quick start
-;      1. Install AutoHotkey v2 from https://www.autohotkey.com/
-;      2. Double click this file. A tray icon appears.
-;      3. Press F9 for the window, F8 to switch remapping on and off.
+;  Remaps live in the "profiles" folder as small text files. Each profile
+;  lists the programs it works in, and does nothing anywhere else.
+;  The README explains the file format.
 ;
-;  Profile format (see any file in the profiles folder)
-;      [profile]
-;      name        = Hotline Miami
-;      description = Throw and pick up with E instead of right click.
-;      enabled     = yes
-;      match       = HotlineMiami.exe        ; blank = every program
-;
-;      [keys]
-;      e = RButton, block        ; press E, the program receives right mouse
-;
-;  Binding options: hold (default), tap, toggle, turbo 60, pass, block, off.
-;  A target of "none" swallows the key. Without "pass" the key you press is
-;  cancelled, so the program never sees it.
-;
-;  Requires AutoHotkey v2.0 or newer. Licensed under the GPL-3.0.
+;  Licensed under the GPL-3.0.
 ;=============================================================================
 
 #Requires AutoHotkey v2.0
 #SingleInstance Force
-#MaxThreadsPerHotkey 2
 #UseHook true
 
-InstallKeybdHook()
-InstallMouseHook()
-KeyHistory(0)
-ListLines(false)
-SetTitleMatchMode(2)
-SetKeyDelay(-1, -1)
-SetMouseDelay(-1)
-SetWorkingDir(A_ScriptDir)
-Persistent()
-try ProcessSetPriority("High")
-
-;-----------------------------------------------------------------------------
-;  All state lives here, so there are no loose globals to trip over.
-;-----------------------------------------------------------------------------
 class App {
     static Name       := "Remap"
-    static Ver        := "2.0"
+    static Ver        := "2.1"
     static ProfileDir := A_ScriptDir "\profiles"
     static IniFile    := A_ScriptDir "\Remap.ini"
-    static FirstRun   := false
 
-    static Enabled    := true       ; master switch
-    static SendMode   := "Input"    ; Input | Event | Play
-    static Guard      := true       ; let go of keys that get stuck
-    static Toasts     := true       ; small on screen messages
+    static Enabled    := true
+    static SendWith   := "Event"
+    static Toasts     := true
     static ToggleHk   := "F8"
-    static MenuHk     := "F9"
+    static WindowHk   := "F9"
 
-    static Profiles   := []         ; every profile found in the folder
-    static Routes     := Map()      ; source key -> candidate bindings, best first
-    static HkKey      := Map()      ; hotkey name -> source key
-    static Reg        := []         ; registered remap hotkeys
-    static GlobalReg  := []         ; registered F8 / F9 style hotkeys
-
+    static Profiles   := []         ; everything in the profiles folder
+    static Live       := Map()      ; source key -> binding, for the focused program
+    static LiveSig    := ""         ; which profiles Live was built from
+    static Down       := Map()      ; source key -> what it is holding right now
+    static Latched    := Map()      ; toggles that are switched on
     static Held       := Map()      ; target key -> how many sources hold it
-    static Down       := Map()      ; source key -> the binding holding it
-    static Win        := ""         ; main window, when open
-    static Status     := ""         ; last status line, to avoid pointless redraws
+
+    static GlobalReg  := []         ; the F8 / F9 style hotkeys in use
+    static Paused     := 0          ; above zero while a key is being captured
+    static Modal      := 0          ; above zero while a dialog is open
+    static DiskSig    := ""         ; spots profile files edited in a text editor
+    static Win        := ""
+    static RefreshWin := ""         ; redraws the window, when it is open
+    static Status     := ""
+}
+
+; Lets the tests include this file without starting it.
+if (A_LineFile = A_ScriptFullPath)
+    Main()
+
+Main() {
+    InstallKeybdHook()
+    InstallMouseHook()
+    KeyHistory(0)
+    ListLines(false)
+    Persistent()
+    try ProcessSetPriority("High")
+    ; Mashing keys in a game is normal, so no "71 hotkeys received" warning.
+    A_HotkeyInterval := 0
+
+    firstRun := !FileExist(App.IniFile)
+    LoadSettings()
+    EnsureProfiles()
+    LoadProfiles()
+    BuildTray()
+    RegisterGlobal()
+    OnExit((*) => ReleaseAll())
+
+    ; Windows announces focus changes, the timer is there in case it is missed.
+    static onFocus := CallbackCreate((*) => Refresh(), , 7)
+    DllCall("SetWinEventHook", "UInt", 3, "UInt", 3, "Ptr", 0, "Ptr", onFocus
+        , "UInt", 0, "UInt", 0, "UInt", 0, "Ptr")
+    SetTimer(Watchdog, 250)
+    SetTimer(WatchFolder, 2000)
+    Refresh(true)
+    if firstRun
+        ShowMain()
 }
 
 ;=============================================================================
-;  Start up
-;=============================================================================
-LoadSettings()
-EnsureProfileFolder()
-LoadProfiles()
-BuildTray()
-RegisterGlobal()
-ApplyRoutes()
-SetTimer(Watchdog, 300)
-if App.FirstRun {
-    msg := "Remap is running.`n`n"
-    msg .= "Profiles in the profiles folder decide what gets remapped and where. "
-    msg .= "The Hotline Miami one is on: press E in the game and it receives a "
-    msg .= "right click, so you can throw without the trackpad.`n`n"
-    msg .= "The window is opening now. " App.MenuHk " brings it back, "
-    msg .= App.ToggleHk " switches everything on and off."
-    MsgBox(msg, App.Name, "Iconi")
-    ShowMain()
-}
-
-;=============================================================================
-;  Settings file
+;  Settings
 ;=============================================================================
 LoadSettings() {
     f := App.IniFile
     if !FileExist(f) {
-        App.FirstRun := true
         SaveSettings()
         return
     }
     App.Enabled  := IniRead(f, "Remap", "Enabled", "1") = "1"
-    App.SendMode := IniRead(f, "Remap", "SendMode", "Input")
-    App.Guard    := IniRead(f, "Remap", "ReleaseStuckKeys", "1") = "1"
+    App.SendWith := IniRead(f, "Remap", "SendWith", "Event") = "Input" ? "Input" : "Event"
     App.Toasts   := IniRead(f, "Remap", "Notifications", "1") = "1"
     App.ToggleHk := IniRead(f, "Remap", "ToggleHotkey", "F8")
-    App.MenuHk   := IniRead(f, "Remap", "WindowHotkey", "F9")
+    App.WindowHk := IniRead(f, "Remap", "WindowHotkey", "F9")
 }
 
 SaveSettings() {
     f := App.IniFile
-    IniWrite(App.Enabled ? 1 : 0, f, "Remap", "Enabled")
-    IniWrite(App.SendMode,        f, "Remap", "SendMode")
-    IniWrite(App.Guard   ? 1 : 0, f, "Remap", "ReleaseStuckKeys")
-    IniWrite(App.Toasts  ? 1 : 0, f, "Remap", "Notifications")
-    IniWrite(App.ToggleHk,        f, "Remap", "ToggleHotkey")
-    IniWrite(App.MenuHk,          f, "Remap", "WindowHotkey")
+    try {
+        IniWrite(App.Enabled ? 1 : 0, f, "Remap", "Enabled")
+        IniWrite(App.SendWith,        f, "Remap", "SendWith")
+        IniWrite(App.Toasts ? 1 : 0,  f, "Remap", "Notifications")
+        IniWrite(App.ToggleHk,        f, "Remap", "ToggleHotkey")
+        IniWrite(App.WindowHk,        f, "Remap", "WindowHotkey")
+    } catch as err {
+        MsgBox("Could not save your settings.`n`n" err.Message, App.Name, "Icon!")
+    }
 }
 
 ;=============================================================================
 ;  Profiles
 ;=============================================================================
-NewProfile(name := "New profile") {
-    p := { File: "", Name: name }
-    p.Desc    := ""
-    p.Enabled := false
-    p.Match   := []         ; empty means every program
-    p.Keys    := []
+NewProfile(name) {
+    p := { File: "", Name: name, Desc: "", Enabled: false }
+    p.Match := []                   ; empty means every program
+    p.Keys  := []
+    p.Head  := []                   ; comment lines, kept when the file is saved
+    p.Tail  := []
     return p
 }
 
 NewBinding(from := "", to := "none") {
-    b := { From: from, To: to }
-    b.Mode     := "hold"    ; hold | tap | toggle | turbo
-    b.Interval := 60        ; turbo speed, milliseconds
-    b.Pass     := false     ; also send the key you pressed
-    b.Enabled  := true
-    b.Note     := ""
-    b.Owner    := ""        ; the profile it belongs to
-    b.Toggle   := false     ; runtime: toggle mode latched
-    b.Timer    := ""        ; runtime: turbo timer
+    b := { From: from, To: to, Mode: "hold", Interval: 60, Pass: false, Enabled: true, Note: "" }
+    b.Above   := []                 ; comment lines above it in the file
+    b.Parts   := []                 ; runtime: the keys currently sent down
+    b.Pulsing := false              ; runtime: in the middle of a tap
+    b.PulseFn := ""
+    b.TurboFn := ""
     return b
 }
 
-EnsureProfileFolder() {
+EnsureProfiles() {
     if DirExist(App.ProfileDir)
         return
     try {
         DirCreate(App.ProfileDir)
         for name, text in StarterProfiles()
-            FileAppend(text, App.ProfileDir "\" name, "UTF-8-RAW")
+            WriteFile(App.ProfileDir "\" name, text)
     } catch as err {
         MsgBox("Could not create the profiles folder.`n`n" err.Message, App.Name, "Icon!")
     }
 }
 
 LoadProfiles() {
-    App.Profiles := []
     names := ""
-    try {
-        loop files, App.ProfileDir "\*.ini"
-            names .= A_LoopFileName "`n"
-    }
-    names := Trim(names, "`n")
-    if (names = "")
-        return
+    loop files, App.ProfileDir "\*.ini"
+        names .= A_LoopFileName "`n"
+
+    App.Profiles := []
     for name in StrSplit(Sort(names), "`n") {
-        if (Trim(name) = "")
+        if (name = "")
             continue
-        p := ParseProfile(App.ProfileDir "\" name)
-        if IsObject(p)
+        path := App.ProfileDir "\" name
+        try {
+            p := ParseProfile(FileRead(path, "UTF-8"), RegExReplace(name, "i)\.ini$"))
+            p.File := path
             App.Profiles.Push(p)
+        }
     }
+    App.DiskSig := FolderSignature()
 }
 
-ParseProfile(path) {
-    text := ""
-    try text := FileRead(path, "UTF-8")
-    catch {
-        return ""
-    }
+FolderSignature() {
+    sig := ""
+    loop files, App.ProfileDir "\*.ini"
+        sig .= A_LoopFileName "|" A_LoopFileTimeModified "|" A_LoopFileSize "`n"
+    return sig
+}
 
-    p := NewProfile(RegExReplace(FileName(path), "\.ini$", ""))
-    p.File  := path
+ParseProfile(text, fallbackName := "Profile") {
+    p := NewProfile(fallbackName)
     section := ""
+    above := []
 
-    for line in StrSplit(text, "`n", "`r") {
-        line := Trim(line)
-        if (line = "" || SubStr(line, 1, 1) = ";")
+    for raw in StrSplit(text, "`n", "`r") {
+        line := Trim(raw)
+        if (line = "" || SubStr(line, 1, 1) = ";") {
+            above.Push(line)
             continue
-        if (SubStr(line, 1, 1) = "[") {
-            section := StrLower(Trim(line, "[]" . " "))
+        }
+        if RegExMatch(line, "^\[(.+)\]$", &m) {
+            section := StrLower(Trim(m[1]))
+            if (section = "profile") {
+                p.Head := above
+                above := []
+            }
             continue
         }
         eq := InStr(line, "=")
         if (eq = 0)
             continue
-
         key  := Trim(SubStr(line, 1, eq - 1))
         rest := Trim(SubStr(line, eq + 1))
         note := ""
-        semi := InStr(rest, ";")
-        if (semi > 0) {
-            note := Trim(SubStr(rest, semi + 1))
-            rest := Trim(SubStr(rest, 1, semi - 1))
+        if RegExMatch(rest, "^(.*?)(?:^|\s+);\s*(.*)$", &m) {
+            rest := m[1]
+            note := m[2]
         }
 
         if (section = "profile") {
-            switch StrLower(key) {
-                case "name":
-                    if (rest != "")
-                        p.Name := rest
-                case "description", "desc":
-                    p.Desc := rest
-                case "enabled", "on":
-                    p.Enabled := IsYes(rest)
-                case "match", "programs", "processes", "apps":
-                    p.Match := SplitCsv(rest)
+            switch key, false {
+                case "name":        p.Name := (rest = "") ? p.Name : rest
+                case "description": p.Desc := rest
+                case "enabled":     p.Enabled := RegExMatch(rest, "i)^(1|yes|true|on)$") > 0
+                case "match":       p.Match := SplitList(rest)
             }
-            continue
-        }
-        if (section = "keys") {
+        } else if (section = "keys" && key != "") {
             b := ParseBinding(key, rest, note)
-            if IsObject(b) {
-                b.Owner := p
-                p.Keys.Push(b)
-            }
+            b.Above := above
+            above := []
+            p.Keys.Push(b)
         }
+    }
+    p.Tail := above
+    ; Blank lines at the edges are layout, not something to preserve.
+    for list in [p.Head, p.Tail] {
+        while (list.Length > 0 && list[list.Length] = "")
+            list.Pop()
+    }
+    if (p.Keys.Length > 0) {
+        first := p.Keys[1].Above
+        while (first.Length > 0 && first[1] = "")
+            first.RemoveAt(1)
     }
     return p
 }
 
-; "RButton, turbo 60, pass, off" -> a binding
-ParseBinding(from, value, note) {
-    if (Trim(from) = "")
-        return ""
-    parts := StrSplit(value, ",")
-    b := NewBinding(Trim(from), Trim(parts.Has(1) ? parts[1] : "none"))
+; "RButton, turbo 60, pass, off"
+ParseBinding(from, value, note := "") {
+    parts := SplitList(value)
+    b := NewBinding(TextToKey(from), parts.Length > 0 ? TextToKey(parts[1]) : "none")
     b.Note := note
-    if (b.To = "")
-        b.To := "none"
-
-    i := 2
-    while (i <= parts.Length) {
-        opt := StrLower(Trim(parts[i]))
-        i += 1
-        if (opt = "")
+    for i, opt in parts {
+        if (i = 1)
             continue
-        if (SubStr(opt, 1, 5) = "turbo") {
+        if RegExMatch(opt, "i)^turbo\s*(\d*)$", &m) {
             b.Mode := "turbo"
-            ms := Trim(SubStr(opt, 6))
-            if (ms != "") {
-                try b.Interval := Max(10, Integer(ms))
-            }
+            if (m[1] != "")
+                b.Interval := Max(20, Integer(m[1]))
             continue
         }
-        switch opt {
-            case "hold", "tap", "toggle": b.Mode := opt
-            case "pass", "passthrough":   b.Pass := true
-            case "block", "cancel":       b.Pass := false
-            case "off", "disabled":       b.Enabled := false
-            case "on", "enabled":         b.Enabled := true
+        switch opt, false {
+            case "hold", "tap", "toggle": b.Mode := StrLower(opt)
+            case "pass": b.Pass := true
+            case "off":  b.Enabled := false
         }
     }
     return b
 }
 
-SaveProfile(p) {
-    if (p.File = "")
-        p.File := App.ProfileDir "\" SafeFileName(p.Name) ".ini"
-
-    width := 4
-    for b in p.Keys
-        width := Max(width, StrLen(b.From))
-
-    out := "; " p.Name "`r`n"
-    if (p.Desc != "")
-        out .= "; " p.Desc "`r`n"
-    out .= "; Written by Remap. Anything after a semicolon is a note.`r`n`r`n"
+FormatProfile(p) {
+    out := ""
+    for line in p.Head
+        out .= line "`r`n"
+    if (p.Head.Length > 0)
+        out .= "`r`n"
     out .= "[profile]`r`n"
     out .= "name        = " p.Name "`r`n"
-    out .= "description = " p.Desc "`r`n"
+    out .= RTrim("description = " p.Desc) "`r`n"
     out .= "enabled     = " (p.Enabled ? "yes" : "no") "`r`n"
-    out .= "match       = " JoinList(p.Match, ", ") "`r`n`r`n"
+    out .= RTrim("match       = " JoinList(p.Match)) "`r`n`r`n"
     out .= "[keys]`r`n"
 
+    width := 0
+    for b in p.Keys
+        width := Max(width, StrLen(KeyToText(b.From)))
     for b in p.Keys {
-        if (Trim(b.From) = "")
-            continue
-        line := Pad(b.From, width) " = " b.To
+        for line in b.Above
+            out .= line "`r`n"
+        value := KeyToText(b.To)
         if (b.Mode = "turbo")
-            line .= ", turbo " b.Interval
+            value .= ", turbo " b.Interval
         else if (b.Mode != "hold")
-            line .= ", " b.Mode
-        if b.Pass
-            line .= ", pass"
-        if !b.Enabled
-            line .= ", off"
-        if (b.Note != "")
-            line .= "   `; " b.Note
-        out .= line "`r`n"
+            value .= ", " b.Mode
+        value .= (b.Pass ? ", pass" : "") (b.Enabled ? "" : ", off")
+        line := Format("{:-" width "} = {}", KeyToText(b.From), value)
+        out .= (b.Note = "") ? line : Format("{:-24} `; {}", line, b.Note)
+        out .= "`r`n"
     }
+    for line in p.Tail
+        out .= line "`r`n"
+    return out
+}
 
+SaveProfile(p) {
+    if (p.File = "")
+        p.File := UniqueFile(p.Name)
     try {
-        if FileExist(p.File)
-            FileDelete(p.File)
-        FileAppend(out, p.File, "UTF-8-RAW")
-        return true
+        WriteFile(p.File, FormatProfile(p))
     } catch as err {
         MsgBox("Could not save '" p.Name "'.`n`n" err.Message, App.Name, "Icon!")
         return false
     }
+    App.DiskSig := FolderSignature()
+    return true
 }
 
-SaveAll() {
-    for p in App.Profiles
-        SaveProfile(p)
+; Written next to the real file and swapped in, so a crash cannot eat a profile.
+WriteFile(path, text) {
+    tmp := path ".tmp"
+    f := FileOpen(tmp, "w", "UTF-8-RAW")
+    f.Write(text)
+    f.Close()
+    FileMove(tmp, path, true)
+}
+
+; Never hands back a file that exists: two profiles may share a name.
+UniqueFile(name) {
+    base := StrLower(RegExReplace(Trim(name), '[\\/:*?"<>|\s]+', "-"))
+    base := Trim(base, "-. ")
+    if (base = "")
+        base := "profile"
+    path := App.ProfileDir "\" base ".ini"
+    n := 2
+    while FileExist(path) {
+        path := App.ProfileDir "\" base "-" n ".ini"
+        n += 1
+    }
+    return path
+}
+
+; A few keys are also punctuation in the file format, so they get names there.
+KeyAliases() {
+    static names := Map(";", "Semicolon", "=", "Equals", ",", "Comma", "[", "LeftBracket", "+", "Plus")
+    return names
+}
+
+KeyToText(key) {
+    out := ""
+    for part in SplitCombo(key)
+        out .= (out = "" ? "" : "+") (KeyAliases().Has(part) ? KeyAliases()[part] : part)
+    return out
+}
+
+TextToKey(text) {
+    out := ""
+    for part in SplitCombo(text) {
+        for key, name in KeyAliases() {
+            if (part = name)
+                part := key
+        }
+        out .= (out = "" ? "" : "+") part
+    }
+    return out
+}
+
+; "Ctrl+Shift+t" -> three keys. A lone "+" is the plus key itself.
+SplitCombo(text) {
+    text := Trim(text)
+    if (StrLen(text) < 2)
+        return [text]
+    out := []
+    if (SubStr(text, -2) = "++") {      ; Ctrl++ is Ctrl and the plus key
+        out := SplitCombo(SubStr(text, 1, -2))
+        out.Push("+")
+        return out
+    }
+    for part in StrSplit(text, "+", " `t") {
+        if (part != "")
+            out.Push(part)
+    }
+    return out
 }
 
 ;=============================================================================
-;  Routing: which binding wins for a given key, right now
+;  Which remaps are live
 ;=============================================================================
-BuildRoutes() {
-    App.Routes := Map()
-    ordered := []
-    ; A profile aimed at particular programs beats a global one.
-    for p in App.Profiles {
-        if (p.Enabled && p.Match.Length > 0)
-            ordered.Push(p)
-    }
-    for p in App.Profiles {
-        if (p.Enabled && p.Match.Length = 0)
-            ordered.Push(p)
-    }
-    for p in ordered {
-        for b in p.Keys {
-            if (!b.Enabled || Trim(b.From) = "")
-                continue
-            k := StrLower(b.From)
-            if !App.Routes.Has(k)
-                App.Routes[k] := []
-            App.Routes[k].Push(b)
+; Works out what the focused program should have and switches exactly those
+; hotkeys on. Everything else is off, so other keys never pass through here.
+Refresh(force := false) {
+    was := Critical("On")           ; put back after, or dialogs calling us freeze
+    try SwitchHotkeys(force)
+    finally Critical(was)
+}
+
+SwitchHotkeys(force) {
+    exe := title := ""
+    try exe := WinGetProcessName("A")
+    try title := WinGetTitle("A")
+
+    active := []
+    sig := ""
+    if (App.Enabled && !App.Paused) {
+        for scoped in [true, false] {       ; a program's own profile goes first
+            for i, p in App.Profiles {
+                if (p.Enabled && (p.Match.Length > 0) = scoped && ProfileMatches(p, exe, title)) {
+                    active.Push(p)
+                    sig .= i ","
+                }
+            }
         }
     }
+    if (!force && sig = App.LiveSig)
+        return
+    App.LiveSig := sig
+
+    live := Map()
+    for p in active {
+        for b in p.Keys {
+            k := StrLower(b.From)
+            if (b.Enabled && !live.Has(k) && BindingProblem(b) = "")
+                live[k] := b
+        }
+    }
+
+    ; Let go of anything whose remap no longer applies here.
+    for k in MapKeys(App.Down) {
+        if !(live.Has(k) && live[k] = App.Down[k].Binding)
+            ReleaseSource(k)
+    }
+    for id in MapKeys(App.Latched) {
+        b := App.Latched[id]
+        k := StrLower(b.From)
+        if !(live.Has(k) && live[k] = b)
+            Unlatch(b)
+    }
+
+    for k in App.Live {
+        if !live.Has(k) {
+            try Hotkey("*" k, "Off")
+            try Hotkey("*" k " up", "Off")
+        }
+    }
+    for k in live {
+        try Hotkey("*" k, OnKeyDown.Bind(k), "On")
+        if !IsWheel(k)
+            try Hotkey("*" k " up", OnKeyUp.Bind(k), "On")
+    }
+    App.Live := live
+
+    names := ""
+    for p in active
+        names .= (names = "" ? "" : ", ") p.Name
+    UpdateStatus(!App.Enabled ? "Off" : names = "" ? "Waiting for one of your programs" : "Active: " names)
 }
 
-WindowMatches(p) {
+ProfileMatches(p, exe, title) {
     if (p.Match.Length = 0)
         return true
-    for pat in p.Match {
-        pat := Trim(pat)
-        if (pat = "")
-            continue
-        if (SubStr(pat, 1, 4) = "ahk_") {
-            if WinActive(pat)
+    for want in p.Match {
+        if (SubStr(want, 1, 4) = "ahk_") {
+            if WinActive(want)
                 return true
-        } else if (StrLower(SubStr(pat, -4)) = ".exe") {
-            if WinActive("ahk_exe " pat)
+        } else if (SubStr(want, -4) = ".exe") {
+            if (exe != "" && WildcardMatch(exe, want))
                 return true
-        } else if WinActive(pat) {
+        } else if InStr(title, want) {
             return true
         }
     }
     return false
 }
 
-BindingApplies(b) {
-    if !App.Enabled
-        return false
-    if !IsObject(b.Owner)
-        return false
-    if !b.Owner.Enabled
-        return false
-    return WindowMatches(b.Owner)
+WildcardMatch(text, pattern) {
+    rx := RegExReplace(pattern, "[\\.+^$(){}|\[\]]", "\$0")
+    rx := StrReplace(StrReplace(rx, "*", ".*"), "?", ".")
+    return RegExMatch(text, "i)^" rx "$") > 0
 }
 
-Resolve(key) {
-    k := StrLower(key)
-    if !App.Routes.Has(k)
+; "" when a remap is usable, otherwise what is wrong with it.
+BindingProblem(b) {
+    if !KeyExists(b.From)
+        return "unknown key: " b.From
+    if IsNone(b.To)
         return ""
-    for b in App.Routes[k] {
-        if BindingApplies(b)
-            return b
+    for part in SplitCombo(b.To) {
+        if !KeyExists(part)
+            return "unknown key: " part
     }
     return ""
 }
 
-; The hotkey context: false means the key is left completely alone.
-RouteContext(hk) {
-    if !App.HkKey.Has(hk)
-        return false
-    return IsObject(Resolve(App.HkKey[hk]))
-}
-
-ApplyRoutes() {
-    UnregisterAll()
-    BuildRoutes()
-    problems := ""
-
-    HotIf(RouteContext)
-    for key, list in App.Routes {
-        name := "$*" key
-        try {
-            Hotkey(name, OnKeyDown.Bind(key), "On")
-            App.Reg.Push(name)
-            App.HkKey[name] := key
-        } catch as err {
-            problems .= "`n  " key "  (" err.Message ")"
-            continue
-        }
-        if IsOneShot(key)
-            continue
-        try {
-            Hotkey(name " up", OnKeyUp.Bind(key), "On")
-            App.Reg.Push(name " up")
-            App.HkKey[name " up"] := key
-        }
-    }
-    HotIf()
-
-    UpdateTray()
-    if (problems != "")
-        MsgBox("These keys could not be registered and were skipped:" problems, App.Name, "Icon!")
-}
-
-UnregisterAll() {
-    HotIf(RouteContext)
-    for name in App.Reg
-        try Hotkey(name, , "Off")
-    HotIf()
-    App.Reg := []
-    App.HkKey := Map()
+ApplyChanges() {
     ReleaseAll()
+    Refresh(true)
+}
+
+; Capturing a key needs every hotkey of ours out of the way.
+Pause(on) {
+    App.Paused += on ? 1 : -1
+    Refresh()
+    RegisterGlobal()
 }
 
 RegisterGlobal() {
-    HotIf()
     for name in App.GlobalReg
-        try Hotkey(name, , "Off")
+        try Hotkey(name, "Off")
     App.GlobalReg := []
-
-    if (Trim(App.ToggleHk) != "") {
+    if App.Paused
+        return
+    bad := ""
+    for item in [[App.ToggleHk, ToggleEnabled], [App.WindowHk, ShowMain]] {
+        if (item[1] = "")
+            continue
         try {
-            Hotkey(App.ToggleHk, (*) => ToggleEnabled(), "On")
-            App.GlobalReg.Push(App.ToggleHk)
+            Hotkey(item[1], item[2], "On")
+            App.GlobalReg.Push(item[1])
         } catch {
-            MsgBox("'" App.ToggleHk "' is not a hotkey AutoHotkey understands, so the on / off hotkey is unset.", App.Name, "Icon!")
+            bad .= "`n" item[1]
         }
     }
-    if (Trim(App.MenuHk) != "") {
-        try {
-            Hotkey(App.MenuHk, (*) => ShowMain(), "On")
-            App.GlobalReg.Push(App.MenuHk)
-        } catch {
-            MsgBox("'" App.MenuHk "' is not a hotkey AutoHotkey understands, so the window hotkey is unset.", App.Name, "Icon!")
-        }
-    }
+    if (bad != "")
+        MsgBox("AutoHotkey does not recognise this hotkey:`n" bad, App.Name, "Icon!")
 }
 
 ;=============================================================================
-;  What happens when a mapped key is pressed
+;  Pressing and releasing
 ;=============================================================================
-; A wheel notch has no release event, so it can never be "held".
-IsOneShot(key) {
-    static wheels := "|wheelup|wheeldown|wheelleft|wheelright|"
-    return InStr(wheels, "|" StrLower(Trim(key)) "|") > 0
-}
-
-OnKeyDown(key, *) {
-    k := StrLower(key)
-    if App.Down.Has(k)              ; Windows repeats key down while it is held
+OnKeyDown(k, *) {
+    Critical
+    if App.Down.Has(k) {            ; Windows repeats a key while it is held
+        RepeatTarget(App.Down[k].Binding)
         return
-    b := Resolve(k)
-    if !IsObject(b)
+    }
+    if !App.Live.Has(k)
         return
+    b := App.Live[k]
 
-    if IsOneShot(k) {
+    if IsWheel(k) {                 ; a wheel notch is over as soon as it starts
         if b.Pass
-            SendTap(b.From)
-        SendTap(b.To)
+            Send("{Blind}{" b.From "}")
+        if (b.Mode = "toggle")
+            Toggle(b)
+        else
+            Pulse(b)
         return
     }
 
-    App.Down[k] := b
+    ; Remember if this was a real key press. On screen keyboards and remote
+    ; desktops are not, and the watchdog has to leave those alone.
+    App.Down[k] := { Binding: b, Physical: GetKeyState(k, "P") }
     if b.Pass
-        SendKeyState(b.From, "down")
-
+        SendPart(b.From, "DownR")
     switch b.Mode {
-        case "tap":
-            SendTap(b.To)
-        case "toggle":
-            if b.Toggle {
-                b.Toggle := false
-                TargetUp(b.To)
-            } else {
-                b.Toggle := true
-                TargetDown(b.To)
-            }
+        case "tap":    Pulse(b)
+        case "toggle": Toggle(b)
         case "turbo":
-            StartTurbo(b)
-        default:
-            TargetDown(b.To)
+            b.TurboFn := () => Pulse(b)
+            SetTimer(b.TurboFn, b.Interval)
+            Pulse(b)
+        default:       TargetDown(b)
     }
 }
 
-OnKeyUp(key, *) {
-    ReleaseSource(StrLower(key))
+OnKeyUp(k, *) {
+    Critical
+    ReleaseSource(k)
 }
 
 ReleaseSource(k) {
     if !App.Down.Has(k)
         return
-    b := App.Down[k]
+    b := App.Down[k].Binding
     App.Down.Delete(k)
     if b.Pass
-        SendKeyState(b.From, "up")
+        SendPart(b.From, "up")
+    if IsObject(b.TurboFn) {
+        SetTimer(b.TurboFn, 0)
+        b.TurboFn := ""
+    }
+    if (b.Mode = "hold")
+        TargetUp(b)
+}
 
-    switch b.Mode {
-        case "tap", "toggle":
-            return                  ; these two carry on after the key is let go
-        case "turbo":
-            StopTurbo(b)
-        default:
-            TargetUp(b.To)
+Toggle(b) {
+    if App.Latched.Has(ObjPtr(b)) {
+        Unlatch(b)
+        return
+    }
+    App.Latched[ObjPtr(b)] := b
+    TargetDown(b)
+}
+
+Unlatch(b) {
+    App.Latched.Delete(ObjPtr(b))
+    TargetUp(b)
+}
+
+; One press. Games look at the keyboard once per frame, so a press that is
+; over instantly can be missed: hold it for a couple of frames.
+Pulse(b) {
+    Critical
+    if b.Pulsing
+        EndPulse(b)
+    TargetDown(b)
+    if (b.Parts.Length = 0)
+        return
+    b.Pulsing := true
+    b.PulseFn := () => EndPulse(b)
+    SetTimer(b.PulseFn, -(b.Mode = "turbo" ? Min(35, b.Interval // 2) : 35))
+}
+
+EndPulse(b) {
+    Critical
+    if !b.Pulsing
+        return
+    b.Pulsing := false
+    SetTimer(b.PulseFn, 0)
+    TargetUp(b)
+}
+
+; Two keys may send the same target. It is counted, and only comes back up
+; when the last of them lets go.
+TargetDown(b) {
+    if IsNone(b.To)
+        return
+    for part in SplitCombo(b.To) {
+        if IsWheel(part) {
+            Send("{Blind}{" part "}")
+            continue
+        }
+        id := StrLower(part)
+        n := App.Held.Has(id) ? App.Held[id] : 0
+        App.Held[id] := n + 1
+        b.Parts.Push(part)
+        if (n = 0)
+            SendPart(part, "DownR")
+    }
+}
+
+TargetUp(b) {
+    while (b.Parts.Length > 0) {
+        part := b.Parts.Pop()
+        id := StrLower(part)
+        if !App.Held.Has(id)
+            continue
+        App.Held[id] -= 1
+        if (App.Held[id] < 1) {
+            App.Held.Delete(id)
+            SendPart(part, "up")
+        }
+    }
+}
+
+; Lets a held key repeat, the way Backspace does. Mouse buttons do not.
+RepeatTarget(b) {
+    if (b.Mode != "hold" || b.Parts.Length = 0)
+        return
+    last := b.Parts[b.Parts.Length]
+    if !RegExMatch(last, "i)button")
+        SendPart(last, "DownR")
+}
+
+; {Blind} leaves the modifiers you are holding alone. Event is the default
+; because SendInput takes our keyboard hook down while it runs, and keys
+; pressed in that moment get past the remap.
+SendPart(key, state) {
+    if (App.SendWith = "Input")
+        SendInput("{Blind}{" key " " state "}")
+    else {
+        SetKeyDelay(-1, -1)
+        SetMouseDelay(-1)
+        SendEvent("{Blind}{" key " " state "}")
     }
 }
 
 ReleaseAll() {
+    was := Critical("On")
     for k in MapKeys(App.Down)
         ReleaseSource(k)
-    for t in MapKeys(App.Held)
-        SendKeyState(t, "up")
-    App.Held.Clear()
-    App.Down.Clear()
+    for id in MapKeys(App.Latched)
+        Unlatch(App.Latched[id])
     for p in App.Profiles {
         for b in p.Keys {
-            StopTurbo(b)
-            b.Toggle := false
+            if b.Pulsing
+                EndPulse(b)
         }
+    }
+    Critical(was)
+}
+
+; Safety net for a focus change or a key release that never reached us.
+Watchdog() {
+    Refresh()
+    Critical
+    for k in MapKeys(App.Down) {
+        if (App.Down[k].Physical && !GetKeyState(k, "P"))
+            ReleaseSource(k)
     }
 }
 
-; Catches anything that could leave a key stuck: tabbing away mid press,
-; a program closing while you hold a key, a release event going missing.
-Watchdog() {
-    if (App.Guard && App.Down.Count > 0) {
-        for k in MapKeys(App.Down) {
-            if !App.Down.Has(k)
-                continue
-            stillHeld := true
-            try stillHeld := GetKeyState(k, "P")
-            if (!stillHeld || !BindingApplies(App.Down[k]))
-                ReleaseSource(k)
-        }
-    }
-    UpdateTray()
+; Picks up profiles edited by hand, so there is no reload button to remember.
+WatchFolder() {
+    if (App.Modal || App.Paused || FolderSignature() = App.DiskSig)
+        return
+    ReleaseAll()
+    LoadProfiles()
+    ApplyChanges()
+    if IsObject(App.RefreshWin)
+        App.RefreshWin.Call()
 }
 
 ToggleEnabled(*) {
     App.Enabled := !App.Enabled
-    if !App.Enabled
-        ReleaseAll()
-    UpdateTray()
+    ApplyChanges()
+    SaveSettings()
     Toast(App.Enabled ? "Remapping on" : "Remapping off")
-    if IsObject(App.Win)
-        try App.Win["Master"].Value := App.Enabled ? 1 : 0
-    try IniWrite(App.Enabled ? 1 : 0, App.IniFile, "Remap", "Enabled")
 }
 
 ;=============================================================================
-;  Sending keys
-;=============================================================================
-IsNone(key) {
-    return (Trim(key) = "" || StrLower(Trim(key)) = "none")
-}
-
-; {Blind} leaves the modifiers you are really holding alone.
-; SendPlay does not take it, so that mode gets the bare key.
-SendRaw(keys) {
-    switch StrLower(App.SendMode) {
-        case "event": SendEvent("{Blind}" keys)
-        case "play":  SendPlay(keys)
-        default:      SendInput("{Blind}" keys)
-    }
-}
-
-SendKeyState(key, state) {
-    if IsNone(key)
-        return
-    SendRaw("{" Trim(key) " " state "}")
-}
-
-SendTap(key) {
-    if IsNone(key)
-        return
-    SendRaw("{" Trim(key) "}")
-}
-
-; Two keys can point at the same target, so targets are counted: the target
-; only comes back up once the last source has let go.
-TargetDown(key) {
-    if IsNone(key)
-        return
-    key := Trim(key)
-    n := App.Held.Has(key) ? App.Held[key] : 0
-    App.Held[key] := n + 1
-    if (n = 0)
-        SendKeyState(key, "down")
-}
-
-TargetUp(key) {
-    if IsNone(key)
-        return
-    key := Trim(key)
-    if !App.Held.Has(key)
-        return
-    n := App.Held[key] - 1
-    if (n > 0) {
-        App.Held[key] := n
-        return
-    }
-    App.Held.Delete(key)
-    SendKeyState(key, "up")
-}
-
-StartTurbo(b) {
-    StopTurbo(b)
-    b.Timer := () => SendTap(b.To)
-    SendTap(b.To)
-    SetTimer(b.Timer, Max(10, b.Interval))
-}
-
-StopTurbo(b) {
-    if IsObject(b.Timer) {
-        SetTimer(b.Timer, 0)
-        b.Timer := ""
-    }
-}
-
-;=============================================================================
-;  Odds and ends
+;  Helpers
 ;=============================================================================
 MapKeys(m) {
     out := []
@@ -655,186 +706,157 @@ MapKeys(m) {
     return out
 }
 
-SplitCsv(text) {
+SplitList(text) {
     out := []
-    for part in StrSplit(text, ",") {
-        part := Trim(part)
+    for part in StrSplit(text, ",", " `t") {
         if (part != "")
             out.Push(part)
     }
     return out
 }
 
-JoinList(list, sep := ", ") {
+JoinList(list) {
     out := ""
     for item in list
-        out .= (out = "" ? "" : sep) item
+        out .= (out = "" ? "" : ", ") item
     return out
 }
 
-Pad(text, width) {
-    while (StrLen(text) < width)
-        text .= " "
-    return text
-}
-
-IsYes(text) {
-    text := StrLower(Trim(text))
-    return (text = "1" || text = "yes" || text = "true" || text = "on")
-}
-
-FileName(path) {
-    SplitPath(path, &name)
-    return name
-}
-
-SafeFileName(name) {
-    name := RegExReplace(Trim(name), '[\\/:*?"<>|]', "-")
-    name := RegExReplace(name, "\s+", "-")
-    return (name = "") ? "profile" : StrLower(name)
-}
-
+; Text typed into the window, made safe for one line of a profile file.
 CleanText(text) {
-    text := StrReplace(text, ";", ",")
-    text := StrReplace(text, "`r", " ")
-    text := StrReplace(text, "`n", " ")
-    return Trim(text)
+    return Trim(RegExReplace(text, "\s*[;\r\n]+\s*", ", "), " `t,")
 }
 
-ValidKey(key) {
-    key := Trim(key)
-    if (key = "")
-        return false
+IsNone(key) {
+    return (key = "" || key = "none")
+}
+
+IsWheel(key) {
+    return RegExMatch(key, "i)^Wheel(Up|Down|Left|Right)$") > 0
+}
+
+KeyExists(key) {
+    ; By name, because GetKeyVK can return a code for names that do not exist.
+    ; Raw codes such as vkE8 are fine even though Windows has no name for them.
+    if RegExMatch(key, "i)^(vk[0-9a-f]{1,2}(sc[0-9a-f]{1,3})?|sc[0-9a-f]{1,3})$")
+        return true
+    return key != "" && !RegExMatch(key, "i)^Joy") && (IsWheel(key) || GetKeyName(key) != "")
+}
+
+PrettyKey(key) {
+    static names := Map("lbutton", "Left click", "rbutton", "Right click", "mbutton", "Middle click"
+        , "xbutton1", "Mouse button 4", "xbutton2", "Mouse button 5", "wheelup", "Wheel up"
+        , "wheeldown", "Wheel down", "wheelleft", "Wheel left", "wheelright", "Wheel right"
+        , "capslock", "Caps Lock", "lwin", "Left Windows", "rwin", "Right Windows"
+        , "lalt", "Left Alt", "ralt", "Right Alt", "lshift", "Left Shift", "rshift", "Right Shift"
+        , "lctrl", "Left Ctrl", "rctrl", "Right Ctrl", "lcontrol", "Left Ctrl", "rcontrol", "Right Ctrl"
+        , "up", "Up arrow", "down", "Down arrow", "left", "Left arrow", "right", "Right arrow")
     if IsNone(key)
-        return true
-    static wheels := "|wheelup|wheeldown|wheelleft|wheelright|"
-    if InStr(wheels, "|" StrLower(key) "|")
-        return true
-    try {
-        if (GetKeyVK(key) != 0)
-            return true
+        return "Nothing (blocked)"
+    out := ""
+    for part in SplitCombo(key) {
+        k := StrLower(part)
+        nice := names.Has(k) ? names[k] : StrLen(part) = 1 ? StrUpper(part) : part
+        out .= (out = "" ? "" : " + ") nice
     }
-    try {
-        if (GetKeySC(key) != 0)
+    return out
+}
+
+ModeLabel(b) {
+    if !b.Enabled
+        return "Off"
+    if (b.Mode = "turbo")
+        return "Turbo, " b.Interval " ms"
+    return StrTitle(b.Mode) (b.Pass ? " + original" : "")
+}
+
+ScopeLabel(p) {
+    return (p.Match.Length = 0) ? "Every program" : JoinList(p.Match)
+}
+
+; Explains a remap that is ticked but will not do what it says.
+Conflict(p, b) {
+    if (problem := BindingProblem(b))
+        return problem
+    if (!b.Enabled || !p.Enabled)
+        return ""
+    before := true
+    for q in App.Profiles {
+        if (q = p) {
+            before := false
+            continue
+        }
+        if (!q.Enabled || !HasSource(q, b.From))
+            continue
+        if (q.Match.Length = 0) {
+            if (p.Match.Length = 0 && before)
+                return q.Name " already uses this key"
+        } else if (p.Match.Length = 0) {
+            return q.Name " wins in " JoinList(q.Match)
+        } else if (before && SharesProgram(p, q)) {
+            return q.Name " already uses this key"
+        }
+    }
+    return ""
+}
+
+HasSource(p, key, except := "") {
+    for b in p.Keys {
+        if (b.Enabled && b.From = key && !(IsObject(except) && b = except))
             return true
     }
     return false
 }
 
-PrettyKey(key) {
-    static names := Map(
-        "lbutton", "left mouse", "rbutton", "right mouse", "mbutton", "middle mouse",
-        "xbutton1", "mouse 4", "xbutton2", "mouse 5",
-        "wheelup", "wheel up", "wheeldown", "wheel down")
-    key := Trim(key)
-    if IsNone(key)
-        return "nothing, the key is swallowed"
-    k := StrLower(key)
-    return names.Has(k) ? key " (" names[k] ")" : key
-}
-
-ModeLabel(b) {
-    switch b.Mode {
-        case "tap":    return "tap"
-        case "toggle": return "toggle"
-        case "turbo":  return "turbo " b.Interval "ms"
-        default:       return "hold"
+SharesProgram(p, q) {
+    for a in p.Match {
+        for c in q.Match {
+            if (a = c)
+                return true
+        }
     }
+    return false
 }
 
-ScopeLabel(p) {
-    return (p.Match.Length = 0) ? "every program" : JoinList(p.Match, ", ")
-}
-
-FindProfile(name) {
-    for p in App.Profiles {
-        if (p.Name = name)
-            return p
-    }
-    return ""
-}
-
-ActiveProfileNames() {
-    out := ""
-    for p in App.Profiles {
-        if (p.Enabled && WindowMatches(p))
-            out .= (out = "" ? "" : ", ") p.Name
-    }
-    return out
-}
-
-StartupLink() {
-    return A_Startup "\Remap.lnk"
-}
-
-ApplyAndSave() {
-    SaveAll()
-    ApplyRoutes()
+Toast(text) {
+    if !App.Toasts
+        return
+    ToolTip(text)
+    SetTimer(() => ToolTip(), -1200)
 }
 
 ;=============================================================================
 ;  Tray
 ;=============================================================================
 BuildTray() {
+    A_IconTip := App.Name
     tray := A_TrayMenu
     tray.Delete()
-    tray.Add("Open Remap", (*) => ShowMain())
-    tray.Add("Remapping enabled", (*) => ToggleEnabled())
+    tray.Add("Open Remap", ShowMain)
+    tray.Add("Remapping on", ToggleEnabled)
     tray.Add()
-    tray.Add("Profiles folder", (*) => OpenProfileFolder())
-    tray.Add("Reload profiles", (*) => ReloadFromDisk())
-    tray.Add()
+    tray.Add("Open profiles folder", (*) => Run('explorer.exe "' App.ProfileDir '"'))
     tray.Add("Exit", (*) => ExitApp())
     tray.Default := "Open Remap"
     tray.ClickCount := 1
-    UpdateTray()
 }
 
-UpdateTray() {
-    if !App.Enabled
-        line := "off"
-    else {
-        names := ActiveProfileNames()
-        line := (names = "") ? "waiting" : "active: " names
-    }
-    if (line = App.Status)
+UpdateStatus(text) {
+    if (text = App.Status)
         return
-    App.Status := line
-
-    A_IconTip := App.Name "`n" line
+    App.Status := text
+    A_IconTip := SubStr(App.Name "`n" text, 1, 120)
     try {
         if App.Enabled
-            A_TrayMenu.Check("Remapping enabled")
+            A_TrayMenu.Check("Remapping on")
         else
-            A_TrayMenu.Uncheck("Remapping enabled")
+            A_TrayMenu.Uncheck("Remapping on")
+        TraySetIcon(A_AhkPath, App.Enabled ? 1 : 3, true)
     }
-    try TraySetIcon(A_AhkPath, App.Enabled ? 1 : 2, true)
-    if IsObject(App.Win)
-        try App.Win["Status"].Text := "Status: " line
-}
-
-OpenProfileFolder() {
-    EnsureProfileFolder()
-    try Run('explorer.exe "' App.ProfileDir '"')
-}
-
-ReloadFromDisk() {
-    UnregisterAll()
-    LoadProfiles()
-    ApplyRoutes()
-    Toast("Profiles reloaded")
     if IsObject(App.Win) {
-        try App.Win.Destroy()
-        App.Win := ""
-        ShowMain()
+        App.Win["Status"].Text := text
+        App.Win["Master"].Value := App.Enabled
     }
-}
-
-Toast(text, ms := 1200) {
-    if !App.Toasts
-        return
-    ToolTip(text)
-    SetTimer(() => ToolTip(), -ms)
 }
 
 ;=============================================================================
@@ -842,931 +864,699 @@ Toast(text, ms := 1200) {
 ;=============================================================================
 ShowMain(*) {
     if IsObject(App.Win) {
-        try {
-            App.Win.Show()
-            WinActivate("ahk_id " App.Win.Hwnd)
-            return
-        }
-        App.Win := ""
+        App.Win.Show()
+        return
     }
-
-    busy := false               ; stops our own list updates looking like clicks
+    filling := false                ; true while we change the list ourselves
+    shown := ""                     ; file of the profile on the right
 
     g := Gui("-MaximizeBox", App.Name " " App.Ver)
-    App.Win := g
-    g.MarginX := 14
-    g.MarginY := 12
-    g.SetFont("s11 Bold", "Segoe UI")
-    g.AddText("xm ym w300 h26 +0x200", App.Name)
-    g.SetFont("s9 Norm", "Segoe UI")
-    master := g.AddCheckbox("x670 yp+4 w220 h22 vMaster", "Remapping enabled (" App.ToggleHk ")")
-    master.Value := App.Enabled ? 1 : 0
-    master.OnEvent("Click", MasterClick)
+    g.MarginX := 16
+    g.MarginY := 14
+    g.SetFont("s10", "Segoe UI")
 
-    g.SetFont("s9 Bold", "Segoe UI")
-    g.AddText("xm y+8 w330 h20", "Profiles")
-    g.AddText("x358 yp w540 h20 vKeysTitle", "Keys")
-    g.SetFont("s9 Norm", "Segoe UI")
+    g.AddCheckbox("xm ym w240 h24 vMaster", "Remapping on (" App.ToggleHk ")").OnEvent("Click", ToggleEnabled)
+    g.AddText("x292 yp w568 h24 +0x200 Right c606060 vStatus", App.Status)
 
-    plv := g.AddListView("xm y+4 w330 r14 Checked -Multi vProfiles", ["Profile", "Where"])
-    plv.OnEvent("ItemCheck", ProfileChecked)
-    plv.OnEvent("ItemSelect", ProfileSelected)
-    plv.OnEvent("DoubleClick", (*) => ProfileDetails())
+    ; Profiles on the left.
+    plv := g.AddListView("xm y+12 w260 h330 Checked -Multi -Hdr vProfiles", ["Profile"])
+    plv.OnEvent("ItemCheck", ProfileTicked)
+    plv.OnEvent("ItemSelect", (lv, row, on) => (on && !filling) ? ShowProfile() : "")
+    plv.OnEvent("DoubleClick", (*) => EditDetails())
+    g.AddButton("xm y+10 w82 h30", "New").OnEvent("Click", (*) => AddProfile())
+    g.AddButton("x+7 yp w82 h30", "Copy").OnEvent("Click", (*) => CopyProfile())
+    g.AddButton("x+7 yp w82 h30", "Delete").OnEvent("Click", (*) => DeleteProfile())
 
-    klv := g.AddListView("x358 yp w540 r14 -Multi vKeys",
-        ["When I press", "The app receives", "Mode", "Note"])
+    ; The selected profile on the right.
+    g.SetFont("s13 w600")
+    g.AddText("x292 y50 w464 h26 vTitle")
+    g.SetFont("s10 w400")
+    g.AddButton("x764 yp-2 w96 h30", "Details").OnEvent("Click", (*) => EditDetails())
+    g.AddText("x292 y80 w568 h20 c606060 vDesc")
+    g.AddText("x292 y110 w66 h30 +0x200", "Works in")
+    g.AddText("x+4 yp w350 h30 +0x200 +0x4000 vScope")
+    g.AddButton("x724 yp w136 h30", "Choose programs").OnEvent("Click", (*) => EditScope())
+
+    klv := g.AddListView("x292 y150 w568 h230 -Multi vKeys", ["You press", "Program gets", "How", "Note"])
     klv.OnEvent("DoubleClick", (*) => EditKey())
+    g.AddButton("x292 y390 w96 h30", "Add key").OnEvent("Click", (*) => AddKey())
+    g.AddButton("x+7 yp w82 h30", "Edit").OnEvent("Click", (*) => EditKey())
+    g.AddButton("x+7 yp w82 h30", "On / off").OnEvent("Click", (*) => ToggleKey())
+    g.AddButton("x+7 yp w82 h30", "Remove").OnEvent("Click", (*) => RemoveKey())
 
-    g.AddButton("xm y+8 w78 h27", "New").OnEvent("Click", (*) => AddProfile())
-    g.AddButton("x+6 yp w78 h27", "Copy").OnEvent("Click", (*) => CopyProfile())
-    g.AddButton("x+6 yp w78 h27", "Delete").OnEvent("Click", (*) => DeleteProfile())
-    g.AddButton("x+6 yp w78 h27", "Reload").OnEvent("Click", (*) => ReloadFromDisk())
+    g.AddText("xm y436 w844 h1 +0x10")
+    g.AddButton("xm y448 w96 h30", "Options").OnEvent("Click", (*) => ShowOptions(g))
+    g.AddButton("x+7 yp w96 h30", "Help").OnEvent("Click", (*) => ShowHelp(g))
+    g.AddButton("x764 yp w96 h30", "Close").OnEvent("Click", (*) => CloseMain())
 
-    g.AddButton("x358 yp w86 h27", "Add key").OnEvent("Click", (*) => AddKey())
-    g.AddButton("x+6 yp w86 h27", "Edit").OnEvent("Click", (*) => EditKey())
-    g.AddButton("x+6 yp w86 h27", "Remove").OnEvent("Click", (*) => RemoveKey())
-    g.AddButton("x+6 yp w86 h27", "On / off").OnEvent("Click", (*) => ToggleKey())
-
-    g.AddText("xm y+14 w110 h24 +0x200", "Applies to:")
-    g.AddText("x+4 yp w560 h24 +0x200 vScope", "")
-    g.AddButton("x+6 yp-2 w160 h28", "Choose programs").OnEvent("Click", (*) => ChooseScope())
-
-    g.AddText("xm y+10 w884 h20 vHint cGray", "")
-
-    g.AddButton("xm y+12 w110 h30", "Options").OnEvent("Click", (*) => ShowOptions(g))
-    g.AddButton("x+8 yp w90 h30", "Help").OnEvent("Click", (*) => ShowHelp(g))
-    g.AddButton("x+8 yp w90 h30 Default", "Close").OnEvent("Click", (*) => CloseMain())
-    g.AddText("x+16 yp+8 w540 h20 vStatus cGray", "")
-
-    g.OnEvent("Close",  (*) => CloseMain())
+    g.OnEvent("Close", (*) => CloseMain())
     g.OnEvent("Escape", (*) => CloseMain())
 
-    RefreshProfiles(1)
-    App.Status := ""            ; force the status line to redraw
-    UpdateTray()
+    g["Master"].Value := App.Enabled
+    App.Win := g
+    App.RefreshWin := () => FillProfiles()
+
+    ; Start on the first profile that is doing something.
+    start := 1
+    for i, p in App.Profiles {
+        if p.Enabled {
+            start := i
+            break
+        }
+    }
+    FillProfiles(start)
     g.Show()
+    plv.Focus()
     return
 
-    ;--------------------------------------------------------------------
-    RefreshProfiles(select := 0) {
-        busy := true
-        row := (select > 0) ? select : plv.GetNext()
+    FillProfiles(row := 0) {
+        if (row = 0) {
+            row := plv.GetNext()
+            for i, p in App.Profiles {      ; stay on it if the list has moved
+                if (p.File = shown)
+                    row := i
+            }
+        }
+        filling := true
         plv.Opt("-Redraw")
         plv.Delete()
         for p in App.Profiles
-            plv.Add(p.Enabled ? "Check" : "", p.Name, ScopeLabel(p))
+            plv.Add(p.Enabled ? "Check" : "", p.Name)
+        plv.ModifyCol(1, 234)
+        row := Max(1, Min(row, App.Profiles.Length))
+        if (App.Profiles.Length > 0)
+            plv.Modify(row, "Select Focus Vis")
         plv.Opt("+Redraw")
-        plv.ModifyCol(1, 150)
-        plv.ModifyCol(2, 150)
-        if (App.Profiles.Length > 0) {
-            if (row < 1 || row > App.Profiles.Length)
-                row := 1
-            plv.Modify(row, "Select Focus")
-        }
-        busy := false
-        RefreshKeys()
+        filling := false
+        ShowProfile()
     }
 
     Current() {
         row := plv.GetNext()
-        if (row < 1 || row > App.Profiles.Length)
-            return ""
-        return App.Profiles[row]
+        return (row > 0 && row <= App.Profiles.Length) ? App.Profiles[row] : ""
     }
 
-    RefreshKeys() {
+    ShowProfile(keyRow := 0) {
         p := Current()
         klv.Opt("-Redraw")
         klv.Delete()
+        shown := IsObject(p) ? p.File : ""
         if IsObject(p) {
-            g["KeysTitle"].Text := "Keys in " p.Name
-            g["Scope"].Text := ScopeLabel(p)
-            for b in p.Keys
-                klv.Add("", PrettyKey(b.From), PrettyKey(b.To), b.Enabled ? ModeLabel(b) : "off", NoteFor(b, p))
+            g["Title"].Text := StrReplace(p.Name, "&", "&&")
+            g["Desc"].Text := StrReplace(p.Desc, "&", "&&")
+            g["Scope"].Text := StrReplace(ScopeLabel(p), "&", "&&")
+            for b in p.Keys {
+                warn := Conflict(p, b)
+                klv.Add("", PrettyKey(b.From), PrettyKey(b.To), ModeLabel(b), warn = "" ? b.Note : "! " warn)
+            }
         } else {
-            g["KeysTitle"].Text := "Keys"
-            g["Scope"].Text := "no profile selected"
+            g["Title"].Text := "No profiles yet"
+            g["Desc"].Text := "Press New to make one."
+            g["Scope"].Text := ""
         }
+        for i, w in [124, 140, 100, 182]
+            klv.ModifyCol(i, w)
+        if (keyRow > 0)
+            klv.Modify(keyRow, "Select Focus Vis")
         klv.Opt("+Redraw")
-        klv.ModifyCol(1, 140)
-        klv.ModifyCol(2, 170)
-        klv.ModifyCol(3, 80)
-        klv.ModifyCol(4, 130)
-        g["Hint"].Text := HintFor(p)
     }
 
-    ; Flags a key that a higher priority profile has already claimed.
-    NoteFor(b, p) {
-        note := b.Note
-        if (!b.Enabled || !p.Enabled)
-            return note
-        k := StrLower(b.From)
-        if !App.Routes.Has(k)
-            return note
-        top := App.Routes[k][1]
-        if (ObjPtr(top) = ObjPtr(b))
-            return note
-        tag := "beaten by " top.Owner.Name
-        return (note = "") ? tag : tag ", " note
-    }
-
-    HintFor(p) {
-        if !IsObject(p)
-            return "Add a profile to get started."
-        if !p.Enabled
-            return "This profile is off. Tick it in the list to switch it on."
-        if (p.Match.Length = 0)
-            return "Works in every program. Choose programs to narrow it down."
-        return "Only works while one of these is the window you are tabbed into: " ScopeLabel(p)
-    }
-
-    ;--------------------------------------------------------------------
-    MasterClick(ctrl, *) {
-        if ((ctrl.Value ? true : false) != App.Enabled)
-            ToggleEnabled()
-    }
-
-    ProfileChecked(ctrl, item, checked) {
-        if busy
-            return
-        if (item < 1 || item > App.Profiles.Length)
-            return
-        p := App.Profiles[item]
-        p.Enabled := checked ? true : false
+    Changed(p, keyRow := 0) {
         SaveProfile(p)
-        ApplyRoutes()
-        RefreshKeys()
-        Toast(p.Name . (p.Enabled ? " on" : " off"))
+        ApplyChanges()
+        ShowProfile(keyRow)
     }
 
-    ProfileSelected(ctrl, item, selected) {
-        if (busy || !selected)
+    ProfileTicked(lv, row, on) {
+        if (filling || row > App.Profiles.Length)
             return
-        RefreshKeys()
+        p := App.Profiles[row]
+        p.Enabled := on ? true : false
+        lv.Modify(row, "Select Focus")
+        Changed(p)
     }
 
-    ;--------------------------------------------------------------------
     AddProfile() {
-        answer := InputBox("Name for the new profile:", App.Name, "w340 h140")
-        if (answer.Result != "OK")
-            return
-        name := CleanText(answer.Value)
-        if (name = "")
-            return
-        p := NewProfile(name)
-        p.Desc := "Made in " App.Name "."
-        if !SaveProfile(p)
-            return
-        App.Profiles.Push(p)
-        RefreshProfiles(App.Profiles.Length)
-        ApplyRoutes()
+        p := NewProfile("")
+        p.Enabled := true
+        if EditProfile(g, p, "New profile")
+            InsertProfile(p)
     }
 
     CopyProfile() {
-        p := Current()
-        if !IsObject(p)
+        if !IsObject(p := Current())
             return
-        answer := InputBox("Name for the copy of '" p.Name "':", App.Name, "w340 h140")
-        if (answer.Result != "OK")
+        c := ParseProfile(FormatProfile(p))
+        c.Name := p.Name " copy"
+        c.Enabled := false
+        if EditProfile(g, c, "Copy profile")
+            InsertProfile(c)
+    }
+
+    InsertProfile(p) {
+        if !SaveProfile(p)
             return
-        name := CleanText(answer.Value)
-        if (name = "")
-            return
-        copy := NewProfile(name)
-        copy.Desc    := p.Desc
-        copy.Enabled := false
-        for m in p.Match
-            copy.Match.Push(m)
-        for b in p.Keys {
-            nb := NewBinding(b.From, b.To)
-            nb.Mode     := b.Mode
-            nb.Interval := b.Interval
-            nb.Pass     := b.Pass
-            nb.Enabled  := b.Enabled
-            nb.Note     := b.Note
-            nb.Owner    := copy
-            copy.Keys.Push(nb)
-        }
-        if !SaveProfile(copy)
-            return
-        App.Profiles.Push(copy)
-        RefreshProfiles(App.Profiles.Length)
-        ApplyRoutes()
+        App.Profiles.Push(p)
+        ApplyChanges()
+        FillProfiles(App.Profiles.Length)
     }
 
     DeleteProfile() {
-        p := Current()
-        if !IsObject(p)
+        if !IsObject(p := Current())
             return
-        if (MsgBox("Delete the profile '" p.Name "'?`n`nIts file is deleted too.", App.Name, "YesNo Icon? Owner" g.Hwnd) != "Yes")
+        if (MsgBox("Move '" p.Name "' to the Recycle Bin?", App.Name, "YesNo Icon? Owner" g.Hwnd) != "Yes")
             return
-        row := plv.GetNext()
         try {
-            if (p.File != "" && FileExist(p.File))
-                FileDelete(p.File)
+            if FileExist(p.File)
+                FileRecycle(p.File)
         } catch as err {
             MsgBox("Could not delete the file.`n`n" err.Message, App.Name, "Icon! Owner" g.Hwnd)
             return
         }
-        App.Profiles.RemoveAt(row)
-        RefreshProfiles(Min(row, App.Profiles.Length))
-        ApplyRoutes()
+        ReleaseAll()
+        App.Profiles.RemoveAt(plv.GetNext())
+        App.DiskSig := FolderSignature()
+        ApplyChanges()
+        FillProfiles()
     }
 
-    ProfileDetails() {
-        p := Current()
-        if !IsObject(p)
+    EditDetails() {
+        if !IsObject(p := Current())
             return
-        was := p.Name
-        if !EditProfile(g, p)
-            return
-        if (p.Name != was) {        ; keep the file name in step with the profile
-            old := p.File
-            p.File := ""
-            if (SaveProfile(p) && old != "" && old != p.File)
-                try FileDelete(old)
-        } else {
-            SaveProfile(p)
+        if EditProfile(g, p, "Profile") {
+            Changed(p)
+            FillProfiles()
         }
-        ApplyRoutes()
-        RefreshProfiles(plv.GetNext())
     }
 
-    ChooseScope() {
-        p := Current()
-        if !IsObject(p)
+    EditScope() {
+        if !IsObject(p := Current())
             return
         picked := ChoosePrograms(g, p.Match)
-        if !IsObject(picked)
-            return
-        p.Match := picked
-        SaveProfile(p)
-        ApplyRoutes()
-        RefreshProfiles(plv.GetNext())
-    }
-
-    ;--------------------------------------------------------------------
-    SelectedKey() {
-        p := Current()
-        if !IsObject(p)
-            return 0
-        row := klv.GetNext()
-        if (row < 1 || row > p.Keys.Length) {
-            MsgBox("Pick a key in the list on the right first.", App.Name, "Iconi Owner" g.Hwnd)
-            return 0
+        if IsObject(picked) {
+            p.Match := picked
+            Changed(p)
         }
-        return row
     }
 
     AddKey() {
-        p := Current()
-        if !IsObject(p) {
-            MsgBox("Pick a profile on the left first.", App.Name, "Iconi Owner" g.Hwnd)
+        if !IsObject(p := Current())
             return
-        }
-        b := NewBinding()
-        b.Owner := p
-        if EditBinding(g, b) {
+        b := NewBinding("", "")
+        if EditBinding(g, p, b) {
             p.Keys.Push(b)
-            SaveProfile(p)
-            ApplyRoutes()
-            RefreshKeys()
-            klv.Modify(p.Keys.Length, "Select Focus")
+            Changed(p, p.Keys.Length)
         }
     }
 
     EditKey() {
-        row := SelectedKey()
-        if (row = 0)
-            return
-        p := Current()
-        if EditBinding(g, p.Keys[row]) {
-            SaveProfile(p)
-            ApplyRoutes()
-            RefreshKeys()
-            klv.Modify(row, "Select Focus")
-        }
-    }
-
-    RemoveKey() {
-        row := SelectedKey()
-        if (row = 0)
-            return
-        p := Current()
-        b := p.Keys[row]
-        if (MsgBox("Remove " PrettyKey(b.From) " from '" p.Name "'?", App.Name, "YesNo Icon? Owner" g.Hwnd) != "Yes")
-            return
-        p.Keys.RemoveAt(row)
-        SaveProfile(p)
-        ApplyRoutes()
-        RefreshKeys()
+        p := Current(), row := klv.GetNext()
+        if (IsObject(p) && row > 0 && EditBinding(g, p, p.Keys[row]))
+            Changed(p, row)
     }
 
     ToggleKey() {
-        row := SelectedKey()
-        if (row = 0)
+        p := Current(), row := klv.GetNext()
+        if (!IsObject(p) || row = 0)
             return
-        p := Current()
         p.Keys[row].Enabled := !p.Keys[row].Enabled
-        SaveProfile(p)
-        ApplyRoutes()
-        RefreshKeys()
-        klv.Modify(row, "Select Focus")
+        Changed(p, row)
+    }
+
+    RemoveKey() {
+        p := Current(), row := klv.GetNext()
+        if (!IsObject(p) || row = 0)
+            return
+        ReleaseAll()
+        p.Keys.RemoveAt(row)
+        Changed(p, Min(row, p.Keys.Length))
     }
 
     CloseMain() {
-        try g.Destroy()
         App.Win := ""
+        App.RefreshWin := ""
+        g.Destroy()
     }
 }
 
 ;=============================================================================
-;  Profile details
+;  Dialogs
 ;=============================================================================
-EditProfile(owner, p) {
-    done := 0
+NewDialog(owner, title) {
+    d := Gui("-MinimizeBox -MaximizeBox +Owner" owner.Hwnd, title)
+    d.MarginX := 16
+    d.MarginY := 14
+    d.SetFont("s10", "Segoe UI")
+    return d
+}
 
-    d := Gui("-MaximizeBox -MinimizeBox +Owner" owner.Hwnd, "Profile")
-    d.SetFont("s9", "Segoe UI")
-    d.MarginX := 14
-    d.MarginY := 12
+; Shows a dialog and waits for it. "ok" is asked when OK is pressed, and may
+; return false to keep the dialog open.
+RunDialog(d, owner, ok) {
+    done := false
+    d["OK"].OnEvent("Click", (*) => ok() ? Finish(true) : "")
+    d["Cancel"].OnEvent("Click", (*) => Finish(false))
+    d.OnEvent("Close", (*) => Finish(false))
+    d.OnEvent("Escape", (*) => Finish(false))
+    App.Modal += 1
     owner.Opt("+Disabled")
-
-    d.AddText("xm ym+4 w110 h22 +0x200", "Name:")
-    eName := d.AddEdit("x+6 yp w330 h22", p.Name)
-
-    d.AddText("xm y+10 w110 h22 +0x200", "Description:")
-    eDesc := d.AddEdit("x+6 yp w330 h22", p.Desc)
-
-    d.AddText("xm y+10 w110 h22 +0x200", "Programs:")
-    ePrograms := d.AddEdit("x+6 yp w330 h22", JoinList(p.Match, ", "))
-    d.AddButton("xm y+8 w160 h26", "Choose programs").OnEvent("Click", Choose)
-    d.AddText("x+10 yp+4 w280 cGray", "Blank means every program.")
-
-    cEn := d.AddCheckbox("xm y+14", "Profile is on")
-    cEn.Value := p.Enabled ? 1 : 0
-
-    d.AddButton("xm y+16 w120 h30 Default", "OK").OnEvent("Click", OkClick)
-    d.AddButton("x+8 yp w120 h30", "Cancel").OnEvent("Click", (*) => Finish(2))
-    d.OnEvent("Close",  (*) => Finish(2))
-    d.OnEvent("Escape", (*) => Finish(2))
     d.Show()
+    WinWaitClose(d.Hwnd)
+    return done
 
-    while (done = 0)
-        Sleep(40)
+    Finish(result) {
+        done := result
+        App.Modal -= 1
+        owner.Opt("-Disabled")
+        d.Destroy()
+    }
+}
 
-    owner.Opt("-Disabled")
-    try WinActivate("ahk_id " owner.Hwnd)
-    try d.Destroy()
-    return (done = 1)
+Complain(d, text) {
+    MsgBox(text, App.Name, "Icon! Owner" d.Hwnd)
+    return false
+}
+
+EditProfile(owner, p, title) {
+    d := NewDialog(owner, title)
+    d.AddText("xm ym w90 h26 +0x200", "Name")
+    d.AddEdit("x+6 yp w340 h26 vName", p.Name)
+    d.AddText("xm y+10 w90 h26 +0x200", "Description")
+    d.AddEdit("x+6 yp w340 h26 vDesc", p.Desc)
+    d.AddText("xm y+10 w90 h26 +0x200", "Works in")
+    d.AddEdit("x+6 yp w204 h26 vMatch", JoinList(p.Match))
+    d.AddButton("x+6 yp-1 w130 h28", "Choose programs").OnEvent("Click", Choose)
+    d.AddText("x112 y+6 w340 c606060", "Leave empty for every program.")
+    d.AddButton("x252 y+16 w96 h30 Default vOK", "OK")
+    d.AddButton("x+8 yp w96 h30 vCancel", "Cancel")
+    return RunDialog(d, owner, Accept)
 
     Choose(*) {
-        picked := ChoosePrograms(d, SplitCsv(ePrograms.Value))
+        picked := ChoosePrograms(d, SplitList(d["Match"].Value))
         if IsObject(picked)
-            ePrograms.Value := JoinList(picked, ", ")
+            d["Match"].Value := JoinList(picked)
     }
 
-    OkClick(*) {
-        name := CleanText(eName.Value)
-        if (name = "") {
-            MsgBox("A profile needs a name.", App.Name, "Icon! Owner" d.Hwnd)
-            return
-        }
-        p.Name    := name
-        p.Desc    := CleanText(eDesc.Value)
-        p.Match   := SplitCsv(ePrograms.Value)
-        p.Enabled := cEn.Value ? true : false
-        Finish(1)
-    }
-
-    Finish(code) {
-        done := code
+    Accept() {
+        name := CleanText(d["Name"].Value)
+        if (name = "")
+            return Complain(d, "Give the profile a name.")
+        p.Name  := name
+        p.Desc  := CleanText(d["Desc"].Value)
+        p.Match := SplitList(CleanText(d["Match"].Value))
+        return true
     }
 }
 
-;=============================================================================
-;  Program picker
-;=============================================================================
-; Takes the list a profile has now, gives back a new list, or "" on cancel.
+; Returns the new list, or "" when cancelled.
 ChoosePrograms(owner, current) {
-    done   := 0
-    busy   := false
     listed := Map()
+    filling := false
 
-    d := Gui("-MaximizeBox -MinimizeBox +Owner" owner.Hwnd, "Choose programs")
-    d.SetFont("s9", "Segoe UI")
-    d.MarginX := 14
-    d.MarginY := 12
-    owner.Opt("+Disabled")
-
-    d.AddText("xm ym w560 cGray", "Tick the programs this profile should work in. Leave the box empty for every program.")
-    lv := d.AddListView("xm y+8 w560 r14 Checked -Multi", ["Program", "A window it has open"])
-    lv.OnEvent("ItemCheck", (*) => SyncText())
-
-    d.AddText("xm y+10 w110 h22 +0x200", "Programs:")
-    ed := d.AddEdit("x+6 yp w444 h22", JoinList(current, ", "))
-
-    d.AddButton("xm y+10 w150 h27", "Pick a window").OnEvent("Click", Pick)
-    d.AddButton("x+6 yp w110 h27", "Refresh").OnEvent("Click", (*) => Fill())
-    d.AddButton("x+6 yp w110 h27", "Everywhere").OnEvent("Click", (*) => Everywhere())
-    d.AddButton("x368 y+10 w100 h27 Default", "OK").OnEvent("Click", (*) => Finish(1))
-    d.AddButton("x+6 yp w100 h27", "Cancel").OnEvent("Click", (*) => Finish(2))
-    d.OnEvent("Close",  (*) => Finish(2))
-    d.OnEvent("Escape", (*) => Finish(2))
-
+    d := NewDialog(owner, "Choose programs")
+    d.AddText("xm ym w560", "Tick the programs this profile should work in. Tick nothing for every program.")
+    lv := d.AddListView("xm y+8 w560 h260 Checked -Multi", ["Program", "Window"])
+    lv.OnEvent("ItemCheck", (*) => Ticked())
+    d.AddButton("xm y+8 w150 h30", "Click on a window").OnEvent("Click", Pick)
+    d.AddButton("x+8 yp w96 h30", "Refresh").OnEvent("Click", (*) => Fill())
+    d.AddText("xm y+12 w66 h26 +0x200", "Programs")
+    ed := d.AddEdit("x+6 yp w488 h26", JoinList(current))
+    ed.OnEvent("LoseFocus", (*) => Fill())
+    d.AddText("x88 y+6 w488 c606060", "* matches anything: Hotline*.exe. Part of a window title works too.")
+    d.AddButton("x376 y+14 w96 h30 Default vOK", "OK")
+    d.AddButton("x+8 yp w96 h30 vCancel", "Cancel")
     Fill()
-    d.Show()
 
-    while (done = 0)
-        Sleep(40)
+    result := ""
+    return RunDialog(d, owner, Accept) ? result : ""
 
-    result := (done = 1) ? SplitCsv(ed.Value) : ""
-    owner.Opt("-Disabled")
-    try WinActivate("ahk_id " owner.Hwnd)
-    try d.Destroy()
-    return result
+    Accept() {
+        result := SplitList(CleanText(ed.Value))
+        return true
+    }
 
-    ; Every program that has a visible window right now, one row each.
+    ; One row for each program with a window open, plus the ones already chosen.
     Fill() {
-        busy  := true
-        seen  := Map()
-        rows  := []
-        own   := ""
-        try own := WinGetProcessName("ahk_id " A_ScriptHwnd)
-        for hwnd in WinGetList() {
-            title := ""
-            exe   := ""
-            try title := WinGetTitle("ahk_id " hwnd)
-            try exe   := WinGetProcessName("ahk_id " hwnd)
-            if (exe = "" || title = "" || exe = own)
-                continue
-            k := StrLower(exe)
-            if seen.Has(k)
-                continue
-            seen[k] := true
-            rows.Push([exe, title])
-        }
-        listed := seen
-
-        wanted := Map()
-        for item in SplitCsv(ed.Value)
-            wanted[StrLower(item)] := true
-
+        filling := true
+        chosen := Map()
+        for item in SplitList(ed.Value)
+            chosen[StrLower(item)] := item
+        listed := Map()
         lv.Opt("-Redraw")
         lv.Delete()
-        for row in rows
-            lv.Add(wanted.Has(StrLower(row[1])) ? "Check" : "", row[1], row[2])
+        for hwnd in WinGetList() {
+            exe := title := ""
+            try exe := WinGetProcessName(hwnd), title := WinGetTitle(hwnd)
+            k := StrLower(exe)
+            if (exe = "" || title = "" || title = "Program Manager" || listed.Has(k) || WinGetPID(hwnd) = ProcessExist())
+                continue
+            listed[k] := true
+            lv.Add(chosen.Has(k) ? "Check" : "", exe, title)
+        }
+        for k, item in chosen {
+            if !listed.Has(k) {
+                listed[k] := true
+                lv.Add("Check", item, "")
+            }
+        }
+        lv.ModifyCol(1, 190)
+        lv.ModifyCol(2, 344)
         lv.Opt("+Redraw")
-        lv.ModifyCol(1, 180)
-        lv.ModifyCol(2, 340)
-        busy := false
+        filling := false
     }
 
-    ; Ticks drive the text box, and anything typed by hand is kept.
-    SyncText() {
-        if busy
+    Ticked() {
+        if filling
             return
-        manual := []
-        for item in SplitCsv(ed.Value) {
-            if !listed.Has(StrLower(item))
-                manual.Push(item)
-        }
-        out := []
+        picked := []
         row := 0
-        loop {
-            row := lv.GetNext(row, "Checked")
-            if (row = 0)
-                break
-            out.Push(lv.GetText(row, 1))
-        }
-        for item in manual
-            out.Push(item)
-        ed.Value := JoinList(out, ", ")
-    }
-
-    Everywhere(*) {
-        ed.Value := ""
-        Fill()
+        while (row := lv.GetNext(row, "Checked"))
+            picked.Push(lv.GetText(row, 1))
+        ed.Value := JoinList(picked)
     }
 
     Pick(*) {
         exe := PickWindow(d)
         if (exe = "")
             return
-        items := SplitCsv(ed.Value)
+        items := SplitList(ed.Value)
         for item in items {
-            if (StrLower(item) = StrLower(exe))
+            if (item = exe)
                 return
         }
         items.Push(exe)
-        ed.Value := JoinList(items, ", ")
+        ed.Value := JoinList(items)
         Fill()
     }
-
-    Finish(code) {
-        done := code
-    }
 }
 
-; Click a window to find out what program it belongs to.
 PickWindow(owner) {
-    picked := ""
-    done   := false
-
-    tip := Gui("+AlwaysOnTop +ToolWindow -MinimizeBox -MaximizeBox +Owner" owner.Hwnd, "Pick a window")
-    tip.SetFont("s10", "Segoe UI")
-    tip.AddText("w320 Center", "Click the window you want to target.`n`nEsc cancels.")
-    tip.Show("AutoSize")
-
-    HotIf()
-    try Hotkey("*LButton", OnPick, "On")
-    try Hotkey("*Escape", OnStop, "On")
-
+    exe := ""
+    done := false
+    tip := PromptBox(owner, "Click the window you want.", "Esc cancels.")
+    Pause(true)
+    Hotkey("*LButton", Clicked, "On")
+    Hotkey("*Escape", (*) => done := true, "On")
     while !done
-        Sleep(30)
+        Sleep(20)
+    Hotkey("*LButton", "Off")
+    Hotkey("*Escape", "Off")
+    Pause(false)
+    tip.Destroy()
+    WinActivate(owner.Hwnd)
+    return exe
 
-    try Hotkey("*LButton", OnPick, "Off")
-    try Hotkey("*Escape", OnStop, "Off")
-    try tip.Destroy()
-    try WinActivate("ahk_id " owner.Hwnd)
-
-    own := ""
-    try own := WinGetProcessName("ahk_id " A_ScriptHwnd)
-    if (picked != "" && StrLower(picked) = StrLower(own))
-        picked := ""
-    return picked
-
-    OnPick(*) {
-        hwnd := 0
-        MouseGetPos( , , &hwnd)
-        try picked := WinGetProcessName("ahk_id " hwnd)
-        done := true
-    }
-
-    OnStop(*) {
+    Clicked(*) {
+        MouseGetPos(, , &hwnd)
+        try {
+            if (WinGetPID(hwnd) != ProcessExist())
+                exe := WinGetProcessName(hwnd)
+        }
         done := true
     }
 }
 
-;=============================================================================
-;  One remap
-;=============================================================================
-EditBinding(owner, b) {
-    done := 0
+PromptBox(owner, big, small) {
+    tip := Gui("+AlwaysOnTop -Caption +Border +Owner" owner.Hwnd)
+    tip.BackColor := "White"
+    tip.MarginX := 24
+    tip.MarginY := 20
+    tip.SetFont("s13 w600", "Segoe UI")
+    tip.AddText("w300 Center", big)
+    tip.SetFont("s10 w400")
+    tip.AddText("w300 Center c606060", small)
+    tip.Show()
+    return tip
+}
 
-    d := Gui("-MaximizeBox -MinimizeBox +Owner" owner.Hwnd, "Remap")
-    d.SetFont("s9", "Segoe UI")
-    d.MarginX := 14
-    d.MarginY := 12
-    owner.Opt("+Disabled")
+EditBinding(owner, p, b) {
+    d := NewDialog(owner, b.From = "" ? "Add key" : "Edit key")
+    d.AddText("xm ym w110 h28 +0x200", "When I press")
+    d.AddEdit("x+6 yp w180 h28 vFrom", b.From)
+    d.AddButton("x+6 yp-1 w110 h30", "Press it").OnEvent("Click", (*) => Capture("From", false))
+    d.AddText("xm y+10 w110 h28 +0x200", "Program gets")
+    d.AddComboBox("x+6 yp+1 w180 vTo", ["RButton", "LButton", "MButton", "none"]).Text := b.To
+    d.AddButton("x+6 yp-2 w110 h30", "Press it").OnEvent("Click", (*) => Capture("To", true))
+    d.AddText("x132 y+6 w300 c606060", "RButton is right click. none blocks the key. Combos work too: Ctrl+c")
 
-    d.AddText("xm ym+4 w120 h22 +0x200", "When I press:")
-    eFrom := d.AddEdit("x+6 yp w150 h22", b.From)
-    d.AddButton("x+6 yp-1 w90 h24", "Capture").OnEvent("Click", CapFrom)
+    d.AddText("xm y+14 w110 h28 +0x200", "How")
+    modes := ["hold", "tap", "toggle", "turbo"]
+    dd := d.AddDropDownList("x+6 yp+1 w300 vMode", ["Hold: down for as long as I hold it", "Tap: one quick press"
+        , "Toggle: press for on, press again for off", "Turbo: repeats while I hold it"])
+    for i, mode in modes {
+        if (mode = b.Mode)
+            dd.Choose(i)
+    }
+    dd.OnEvent("Change", (*) => ShowTurbo())
+    d.AddText("xm y+10 w110 h28 +0x200 vTurboLabel", "Repeat every")
+    d.AddEdit("x+6 yp w60 h28 Number vInterval", b.Interval)
+    d.AddText("x+6 yp w150 h28 +0x200 vTurboUnit", "milliseconds")
+    d.AddText("xm y+10 w110 h28 +0x200", "Note")
+    d.AddEdit("x+6 yp w300 h28 vNote", b.Note)
+    d.AddCheckbox("x132 y+12 w300 vPass", "Also send the key I pressed").Value := b.Pass
 
-    d.AddText("xm y+10 w120 h22 +0x200", "The app receives:")
-    eTo := d.AddEdit("x+6 yp w150 h22", b.To)
-    d.AddButton("x+6 yp-1 w90 h24", "Capture").OnEvent("Click", CapTo)
-    d.AddText("xm y+6 w380 cGray", "RButton is right click, LButton is left click, none swallows the key.")
+    d.AddButton("x232 y+18 w96 h30 Default vOK", "OK")
+    d.AddButton("x+8 yp w96 h30 vCancel", "Cancel")
+    ShowTurbo()
+    return RunDialog(d, owner, Accept)
 
-    d.AddText("xm y+12 w120 h22 +0x200", "Mode:")
-    ddMode := d.AddDropDownList("x+6 yp-2 w150", ["hold", "tap", "toggle", "turbo"])
-    ddMode.Choose(b.Mode)
-    d.AddText("x+12 yp+4 w70 h22 +0x200", "Turbo ms:")
-    eInt := d.AddEdit("x+4 yp-2 w60 h22 Number", b.Interval)
+    ShowTurbo() {
+        for name in ["TurboLabel", "Interval", "TurboUnit"]
+            d[name].Enabled := (modes[dd.Value] = "turbo")
+    }
 
-    d.AddText("xm y+12 w120 h22 +0x200", "Note:")
-    eNote := d.AddEdit("x+6 yp w300 h22", b.Note)
-
-    cEn := d.AddCheckbox("xm y+14 w160", "This remap is on")
-    cEn.Value := b.Enabled ? 1 : 0
-    cPass := d.AddCheckbox("x+10 yp w260", "Also send the key I pressed")
-    cPass.Value := b.Pass ? 1 : 0
-    d.AddText("xm y+6 w420 cGray", "Leave that unticked and the key you press is cancelled, so the program never sees it.")
-
-    d.AddButton("xm y+16 w120 h30 Default", "OK").OnEvent("Click", OkClick)
-    d.AddButton("x+8 yp w120 h30", "Cancel").OnEvent("Click", (*) => Finish(2))
-    d.OnEvent("Close",  (*) => Finish(2))
-    d.OnEvent("Escape", (*) => Finish(2))
-    d.Show()
-
-    while (done = 0)
-        Sleep(40)
-
-    owner.Opt("-Disabled")
-    try WinActivate("ahk_id " owner.Hwnd)
-    try d.Destroy()
-    return (done = 1)
-
-    CapFrom(*) {
-        key := CaptureKey(d)
+    Capture(name, combo) {
+        key := CaptureKey(d, combo)
         if (key != "")
-            eFrom.Value := key
+            d[name].Text := key
     }
 
-    CapTo(*) {
-        key := CaptureKey(d)
-        if (key != "")
-            eTo.Value := key
-    }
-
-    OkClick(*) {
-        from := Trim(eFrom.Value)
-        to   := Trim(eTo.Value)
-        if (to = "")
-            to := "none"
-        if !ValidKey(from) {
-            MsgBox("'" from "' is not a key name AutoHotkey knows.`n`nUse Capture if you are not sure.", App.Name, "Icon! Owner" d.Hwnd)
-            return
-        }
-        if !ValidKey(to) {
-            MsgBox("'" to "' is not a key name AutoHotkey knows.`n`nUse Capture, or none to swallow the key.", App.Name, "Icon! Owner" d.Hwnd)
-            return
-        }
-        interval := 60
-        try interval := Integer(eInt.Value)
-
-        b.From     := from
-        b.To       := to
-        b.Mode     := StrLower(ddMode.Text)
-        b.Interval := Max(10, interval)
-        b.Note     := CleanText(eNote.Value)
-        b.Enabled  := cEn.Value ? true : false
-        b.Pass     := cPass.Value ? true : false
-        Finish(1)
-    }
-
-    Finish(code) {
-        done := code
+    Accept() {
+        c := NewBinding(TextToKey(d["From"].Value), TextToKey(d["To"].Text))
+        if (c.From = "")
+            return Complain(d, "Choose the key you want to press.")
+        if (c.To = "")
+            return Complain(d, "Choose what the program should get, or none to block the key.")
+        if (problem := BindingProblem(c))
+            return Complain(d, StrTitle(SubStr(problem, 1, 1)) SubStr(problem, 2) "`n`nUse 'Press it' if you are not sure of the name.")
+        if HasSource(p, c.From, b)
+            return Complain(d, PrettyKey(c.From) " already does something in this profile.")
+        b.From     := c.From
+        b.To       := c.To
+        b.Mode     := modes[dd.Value]
+        b.Interval := Max(20, Integer("0" d["Interval"].Value))
+        b.Note     := CleanText(d["Note"].Value)
+        b.Pass     := d["Pass"].Value ? true : false
+        return true
     }
 }
 
-;=============================================================================
-;  Press a key
-;=============================================================================
-CaptureKey(owner) {
-    result  := ""
+; Waits for a key or mouse button and returns its name, or "" on Esc. With
+; "combo", modifiers held at the time are included: Ctrl+c.
+CaptureKey(owner, combo) {
+    result := ""
+    mods := []
     buttons := ["LButton", "RButton", "MButton", "XButton1", "XButton2", "WheelUp", "WheelDown"]
 
-    cg := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox +ToolWindow +Owner" owner.Hwnd, "Press a key")
-    cg.SetFont("s10", "Segoe UI")
-    cg.AddText("w320 Center", "Press any key or mouse button.`n`nEsc cancels.")
-    cg.Show("AutoSize")
-
-    ih := InputHook("T15")          ; give up after fifteen seconds rather than hang
-    ih.VisibleNonText := false
-    ih.KeyOpt("{All}", "E")
+    tip := PromptBox(owner, "Press a key or mouse button", "Esc cancels.")
+    Pause(true)
+    ih := InputHook("L0 T15")
+    ih.KeyOpt("{All}", "NS")
+    ih.OnKeyDown := KeyDown
+    ih.OnKeyUp := KeyUp
     ih.Start()
-
-    HotIf()
-    for b in buttons
-        try Hotkey("*" b, CaptureBtn, "On")
-
+    for name in buttons
+        Hotkey("*" name, Clicked, "On")
     ih.Wait()
+    for name in buttons {           ; swallow the release too, so nothing gets clicked
+        if !IsWheel(name)
+            KeyWait(name, "T1")
+        Hotkey("*" name, "Off")
+    }
+    Pause(false)
+    tip.Destroy()
+    WinActivate(owner.Hwnd)
+    return result
 
-    for b in buttons
-        try Hotkey("*" b, CaptureBtn, "Off")
+    KeyDown(ih, vk, sc) {
+        key := GetKeyName(Format("vk{:x}sc{:x}", vk, sc))
+        if (key = "Escape")
+            ih.Stop()
+        else if (combo && RegExMatch(key, "i)^[LR]?(Control|Ctrl|Shift|Alt|Win)$")) {
+            for held in mods {
+                if (held = key)
+                    return
+            }
+            mods.Push(key)
+        } else
+            Take(key)
+    }
 
-    if (result = "")
-        result := ih.EndKey
-    try cg.Destroy()
-    try WinActivate("ahk_id " owner.Hwnd)
+    KeyUp(ih, vk, sc) {
+        if (mods.Length > 0) {          ; a modifier pressed on its own
+            result := mods.Pop()
+            ih.Stop()
+        }
+    }
 
-    return (result = "Escape") ? "" : result
+    Clicked(hk) {
+        Take(SubStr(hk, 2))
+    }
 
-    CaptureBtn(hk, *) {
-        result := RegExReplace(hk, "^[*~$#!^+]+")
+    Take(key) {
+        for held in mods
+            result .= RegExReplace(held, "i)^[LR]?(Ctrl|Shift|Alt)$|^[LR]?(Con)trol$", "$1$2") "+"
+        result := StrReplace(result, "Con+", "Ctrl+") key
         ih.Stop()
     }
 }
 
-;=============================================================================
-;  Options
-;=============================================================================
 ShowOptions(owner) {
-    done := 0
+    startup := A_Startup "\Remap.lnk"
+    d := NewDialog(owner, "Options")
+    d.AddText("xm ym w150 h26 +0x200", "On / off hotkey")
+    d.AddEdit("x+6 yp w120 h26 vToggle", App.ToggleHk)
+    d.AddText("xm y+10 w150 h26 +0x200", "Open window hotkey")
+    d.AddEdit("x+6 yp w120 h26 vWindow", App.WindowHk)
+    d.AddText("x+10 yp w150 h26 +0x200 c606060", "Empty for none")
+    d.AddCheckbox("xm y+16 w430 vStartup", "Start with Windows").Value := FileExist(startup) != ""
+    d.AddCheckbox("xm y+10 w430 vToasts", "Show a message when remapping turns on or off").Value := App.Toasts
+    d.AddCheckbox("xm y+10 w430 vInput", "Send with SendInput (only if a program ignores remapped keys)").Value := App.SendWith = "Input"
+    d.AddButton("x246 y+18 w96 h30 Default vOK", "OK")
+    d.AddButton("x+8 yp w96 h30 vCancel", "Cancel")
+    if !RunDialog(d, owner, Accept)
+        return
+    owner["Master"].Text := "Remapping on" (App.ToggleHk = "" ? "" : " (" App.ToggleHk ")")
 
-    d := Gui("-MaximizeBox -MinimizeBox +Owner" owner.Hwnd, "Options")
-    d.SetFont("s9", "Segoe UI")
-    d.MarginX := 14
-    d.MarginY := 12
-    owner.Opt("+Disabled")
-
-    d.AddText("xm ym+4 w130 h22 +0x200", "On / off hotkey:")
-    eToggle := d.AddEdit("x+6 yp w110 h22", App.ToggleHk)
-    d.AddText("x+16 yp w110 h22 +0x200", "Window hotkey:")
-    eMenu := d.AddEdit("x+6 yp w110 h22", App.MenuHk)
-
-    d.AddText("xm y+10 w130 h22 +0x200", "Send using:")
-    ddSend := d.AddDropDownList("x+6 yp-2 w110", ["Input", "Event", "Play"])
-    ddSend.Choose(App.SendMode)
-    d.AddText("x+16 yp+4 w240 cGray", "Input is right for almost everything.")
-
-    cGuard := d.AddCheckbox("xm y+14 w480", "Let go of keys that get stuck when you tab away")
-    cGuard.Value := App.Guard ? 1 : 0
-    cToast := d.AddCheckbox("xm y+8 w480", "Show small on screen messages")
-    cToast.Value := App.Toasts ? 1 : 0
-
-    btnStart := d.AddButton("xm y+14 w200 h28", StartupLabel())
-    btnStart.OnEvent("Click", StartupClick)
-    d.AddButton("x+8 yp w200 h28", "Open profiles folder").OnEvent("Click", (*) => OpenProfileFolder())
-
-    d.AddText("xm y+14 w480 cGray", "Profiles: " App.ProfileDir)
-
-    d.AddButton("xm y+14 w120 h30 Default", "OK").OnEvent("Click", OkClick)
-    d.AddButton("x+8 yp w120 h30", "Cancel").OnEvent("Click", (*) => Finish(2))
-    d.OnEvent("Close",  (*) => Finish(2))
-    d.OnEvent("Escape", (*) => Finish(2))
-    d.Show()
-
-    while (done = 0)
-        Sleep(40)
-
-    owner.Opt("-Disabled")
-    try WinActivate("ahk_id " owner.Hwnd)
-    try d.Destroy()
-    return
-
-    StartupLabel() {
-        return FileExist(StartupLink()) ? "Remove from Windows startup" : "Run at Windows startup"
-    }
-
-    StartupClick(ctrl, *) {
-        link := StartupLink()
+    Accept() {
+        toggle := Trim(d["Toggle"].Value), window := Trim(d["Window"].Value)
+        for hk in [toggle, window] {
+            if (hk != "" && !KeyExists(RegExReplace(hk, "^[~*$#!^+<>]+(?=.)")))
+                return Complain(d, "'" hk "' is not a hotkey. Try something like F8 or ^!r (Ctrl+Alt+R).")
+        }
+        if (toggle != "" && toggle = window)
+            return Complain(d, "The two hotkeys have to be different.")
         try {
-            if FileExist(link) {
-                FileDelete(link)
-                Toast("Removed from Windows startup")
-            } else {
-                target := A_IsCompiled ? A_ScriptFullPath : A_AhkPath
-                args   := A_IsCompiled ? "" : '"' A_ScriptFullPath '"'
-                FileCreateShortcut(target, link, A_ScriptDir, args, App.Name)
-                Toast("Will start with Windows")
-            }
+            if (d["Startup"].Value && !FileExist(startup))
+                FileCreateShortcut(A_AhkPath, startup, A_ScriptDir, '"' A_ScriptFullPath '"')
+            else if (!d["Startup"].Value && FileExist(startup))
+                FileDelete(startup)
         } catch as err {
-            MsgBox("Could not change the startup shortcut.`n`n" err.Message, App.Name, "Icon! Owner" d.Hwnd)
+            return Complain(d, "Could not change the startup shortcut.`n`n" err.Message)
         }
-        ctrl.Text := StartupLabel()
-    }
-
-    OkClick(*) {
-        App.SendMode := ddSend.Text
-        App.Guard    := cGuard.Value ? true : false
-        App.Toasts   := cToast.Value ? true : false
-
-        newToggle := Trim(eToggle.Value)
-        newMenu   := Trim(eMenu.Value)
-        if (newToggle != App.ToggleHk || newMenu != App.MenuHk) {
-            App.ToggleHk := newToggle
-            App.MenuHk   := newMenu
-            RegisterGlobal()
-            try owner["Master"].Text := "Remapping enabled (" App.ToggleHk ")"
-        }
+        App.ToggleHk := toggle
+        App.WindowHk := window
+        App.Toasts   := d["Toasts"].Value ? true : false
+        App.SendWith := d["Input"].Value ? "Input" : "Event"
+        ReleaseAll()
+        RegisterGlobal()
         SaveSettings()
-        Toast("Options saved")
-        Finish(1)
-    }
-
-    Finish(code) {
-        done := code
+        return true
     }
 }
 
-;=============================================================================
-;  Help
-;=============================================================================
-ShowHelp(owner := "") {
-    lines := []
-    lines.Push(App.Name " " App.Ver)
-    lines.Push("")
-    lines.Push("Profiles")
-    lines.Push("  A profile is a file in the profiles folder holding a set of remaps")
-    lines.Push("  and the programs they apply to. Tick a profile to switch it on.")
-    lines.Push("  A profile with no programs listed works everywhere; one with")
-    lines.Push("  programs only works while one of them is the window you are in.")
-    lines.Push("  When two profiles claim the same key, the one aimed at the program")
-    lines.Push("  you are in wins.")
-    lines.Push("")
-    lines.Push("Modes")
-    lines.Push("  hold     the target is held for exactly as long as you hold the key.")
-    lines.Push("  tap      one press, one click, however long you hold the key.")
-    lines.Push("  toggle   press once to hold the target, press again to let go.")
-    lines.Push("  turbo    repeats the target while you hold the key.")
-    lines.Push("")
-    lines.Push("Key names")
-    lines.Push("  Mouse:    LButton, RButton, MButton, XButton1, XButton2,")
-    lines.Push("            WheelUp, WheelDown")
-    lines.Push("  Keyboard: a to z, 0 to 9, Space, Enter, Tab, Escape, Shift, Ctrl,")
-    lines.Push("            Alt, CapsLock, Up, Down, Left, Right, F1 to F12,")
-    lines.Push("            Numpad0 to Numpad9, LWin, RWin")
-    lines.Push("  none      swallows the key, the program never sees it.")
-    lines.Push("")
-    lines.Push("Good to know")
-    lines.Push("  The key you press is cancelled unless you tick 'also send the key")
-    lines.Push("  I pressed', so E sending a right click does not also type an E.")
-    lines.Push("  Capture records the next key or button you press.")
-    lines.Push("  Editing a profile in the window rewrites its file, which drops")
-    lines.Push("  hand written comment lines. Notes after a key survive.")
-    lines.Push("  If a key ever feels stuck, press " App.ToggleHk " twice.")
+ShowHelp(owner) {
+    text := "
+    (
+    A profile is a set of remapped keys and the programs they work in. Tick a profile to turn it on. It does nothing outside its programs.
 
-    text := ""
-    for line in lines
-        text .= line "`n"
+    Your original key is blocked, so pressing E for a right click does not also type an E. Edit the key and tick 'Also send the key I pressed' if you want both.
 
-    if IsObject(owner)
-        MsgBox(text, App.Name, "Iconi Owner" owner.Hwnd)
-    else
-        MsgBox(text, App.Name, "Iconi")
+    If two profiles use the same key, the one made for the program you are in wins over one that works everywhere.
+
+    If nothing happens in your game, press Choose programs, then Click on a window, and click the game. If the game runs as administrator, Remap has to as well.
+
+    Changes save themselves. You can also edit the files in the profiles folder by hand and Remap picks them up.
+    )"
+    MsgBox(text, App.Name " " App.Ver, "Owner" owner.Hwnd)
 }
 
 ;=============================================================================
-;  Starter profiles, written on first run when the folder does not exist yet.
-;  They match the files shipped alongside this script.
+;  Starter profiles, written when there is no profiles folder yet. These are
+;  the files from the repository; tests\unit.ahk checks that they match.
 ;=============================================================================
 StarterProfiles() {
     files := Map()
+    files["arrow-keys-as-wasd.ini"] := "
+(
+; Choose your game before turning this on, or the arrows type letters everywhere.
 
-    t := ""
-    t .= "; Arrow keys as WASD`r`n"
-    t .= "; For games that only read WASD when you would rather use the arrows.`r`n"
-    t .= "; Fill in `"match`" with the game so this does not follow you around.`r`n"
-    t .= "`r`n"
-    t .= "[profile]`r`n"
-    t .= "name        = Arrow keys as WASD`r`n"
-    t .= "description = The arrow keys move in games that only understand WASD.`r`n"
-    t .= "enabled     = no`r`n"
-    t .= "match       =`r`n"
-    t .= "`r`n"
-    t .= "[keys]`r`n"
-    t .= "Up    = w`r`n"
-    t .= "Left  = a`r`n"
-    t .= "Down  = s`r`n"
-    t .= "Right = d`r`n"
-    files["arrow-keys-as-wasd.ini"] := t
+[profile]
+name        = Arrow keys as WASD
+description = Walk with the arrow keys in games that only read WASD.
+enabled     = no
+match       =
 
-    t := ""
-    t .= "; Caps Lock to Ctrl`r`n"
-    t .= "; The classic. Caps Lock is a big key in a good spot and nobody shouts.`r`n"
-    t .= "`r`n"
-    t .= "[profile]`r`n"
-    t .= "name        = Caps Lock to Ctrl`r`n"
-    t .= "description = Caps Lock acts as Ctrl everywhere.`r`n"
-    t .= "enabled     = no`r`n"
-    t .= "match       =`r`n"
-    t .= "`r`n"
-    t .= "[keys]`r`n"
-    t .= "CapsLock = Ctrl`r`n"
-    files["caps-lock-to-ctrl.ini"] := t
+[keys]
+Up    = w
+Left  = a
+Down  = s
+Right = d
 
-    t := ""
-    t .= "; Hotline Miami`r`n"
-    t .= "; Press E to throw or pick up, instead of right clicking the trackpad.`r`n"
-    t .= "; Format: when I press = what the app receives, options   `; note`r`n"
-    t .= "`r`n"
-    t .= "[profile]`r`n"
-    t .= "name        = Hotline Miami`r`n"
-    t .= "description = Throw and pick up with E instead of right click.`r`n"
-    t .= "enabled     = yes`r`n"
-    t .= "match       = HotlineMiami.exe, HotlineMiami2.exe`r`n"
-    t .= "`r`n"
-    t .= "[keys]`r`n"
-    t .= "e = RButton, block       `; throw / pick up, the game sees a right click`r`n"
-    t .= "q = LButton, off         `; turn this on to attack with Q as well`r`n"
-    t .= "f = MButton, off         `; middle click, unused by the game by default`r`n"
-    files["hotline-miami.ini"] := t
+)"
+    files["caps-lock-to-ctrl.ini"] := "
+(
+[profile]
+name        = Caps Lock to Ctrl
+description = Caps Lock acts as Ctrl.
+enabled     = no
+match       =
 
-    t := ""
-    t .= "; Laptop trackpad`r`n"
-    t .= "; Mouse buttons from the keyboard, for trackpads that make them awkward.`r`n"
-    t .= "; Works everywhere because `"match`" is blank. Narrow it to one program`r`n"
-    t .= "; with the Choose programs button if you would rather it stayed local.`r`n"
-    t .= "`r`n"
-    t .= "[profile]`r`n"
-    t .= "name        = Laptop trackpad`r`n"
-    t .= "description = Right click and middle click from the keyboard.`r`n"
-    t .= "enabled     = no`r`n"
-    t .= "match       =`r`n"
-    t .= "`r`n"
-    t .= "[keys]`r`n"
-    t .= "RAlt  = RButton          `; right click`r`n"
-    t .= "RCtrl = MButton, off     `; middle click, for opening links in a new tab`r`n"
-    files["laptop-trackpad.ini"] := t
+[keys]
+CapsLock = Ctrl
 
-    t := ""
-    t .= "; No Windows key`r`n"
-    t .= "; Stops the Windows key from minimising a game mid fight.`r`n"
-    t .= "; Fill in `"match`" with your game, or leave it blank to block it everywhere.`r`n"
-    t .= "`r`n"
-    t .= "[profile]`r`n"
-    t .= "name        = No Windows key`r`n"
-    t .= "description = Swallows the Windows key so nothing gets minimised.`r`n"
-    t .= "enabled     = no`r`n"
-    t .= "match       =`r`n"
-    t .= "`r`n"
-    t .= "[keys]`r`n"
-    t .= "LWin = none              `; none = the key is swallowed, nothing is sent`r`n"
-    t .= "RWin = none`r`n"
-    files["no-windows-key.ini"] := t
+)"
+    files["hotline-miami.ini"] := "
+(
+; Press E to throw or pick up, instead of right clicking the trackpad.
+; "Hotline*.exe" covers both games, whatever the exe is called in your copy.
 
+[profile]
+name        = Hotline Miami
+description = Throw and pick up with E instead of right click.
+enabled     = yes
+match       = Hotline*.exe
+
+[keys]
+e     = RButton          ; throw / pick up
+q     = LButton, off     ; attack with Q as well
+
+; Movement. Off by default: turn these on to walk with the arrow keys.
+Up    = w, off
+Left  = a, off
+Down  = s, off
+Right = d, off
+
+)"
+    files["laptop-trackpad.ini"] := "
+(
+; Mouse buttons on the keyboard, for trackpads that make them awkward.
+
+[profile]
+name        = Laptop trackpad
+description = Right click and middle click from the keyboard.
+enabled     = no
+match       =
+
+[keys]
+RAlt  = RButton          ; right click
+RCtrl = MButton, off     ; middle click, opens links in a new tab
+
+)"
+    files["no-windows-key.ini"] := "
+(
+[profile]
+name        = No Windows key
+description = Stops the Windows key from minimising your game.
+enabled     = no
+match       =
+
+[keys]
+LWin = none              ; none = swallow the key, send nothing
+RWin = none
+
+)"
+    for name, text in files
+        files[name] := StrReplace(text, "`n", "`r`n")
     return files
 }

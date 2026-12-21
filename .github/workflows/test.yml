@@ -1,0 +1,31 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get AutoHotkey v2
+        run: |
+          Invoke-WebRequest https://www.autohotkey.com/download/ahk-v2.zip -OutFile "$env:RUNNER_TEMP\ahk.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ahk.zip" "$env:RUNNER_TEMP\ahk"
+
+      - name: The script loads
+        run: |
+          & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 /validate Remap.ahk | Out-Host
+          exit $LASTEXITCODE
+
+      - name: Tests
+        run: |
+          & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 tests\test.ahk | Out-Host
+          exit $LASTEXITCODE
