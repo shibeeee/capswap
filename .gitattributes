@@ -2,3 +2,9 @@
 *.ahk text eol=crlf
 *.ini text eol=crlf
 *.md text eol=lf
+
+# Keep the zip people download down to what they need.
+/.github        export-ignore
+/tests          export-ignore
+/.gitattributes export-ignore
+/.gitignore     export-ignore

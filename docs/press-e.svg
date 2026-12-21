@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="190" viewBox="0 0 480 190" role="img" aria-label="You press E, the game gets a right click">
+  <rect x=".5" y=".5" width="479" height="189" rx="12" fill="#1f1e1b" stroke="#6b6860"/>
+  <g transform="translate(84 28)">
+    <rect y="6" width="88" height="88" rx="14" fill="#8f8b80"/>
+    <rect width="88" height="86" rx="14" fill="#faf9f5"/>
+    <text x="44" y="58" text-anchor="middle" font-family="system-ui, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="42" font-weight="600" fill="#1f1e1b">E</text>
+  </g>
+  <path d="M207 75h62m-15-15 15 15-15 15" fill="none" stroke="#8f8b80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(318 24)">
+    <path d="M39 2h1a37 37 0 0 1 37 37v5H39z" fill="#e0447c"/>
+    <rect x="2" y="2" width="75" height="99" rx="37" fill="none" stroke="#faf9f5" stroke-width="4"/>
+    <path d="M39.500 2v42M2 44h75" fill="none" stroke="#faf9f5" stroke-width="4"/>
+  </g>
+  <g font-family="system-ui, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#cfccc2" text-anchor="middle"><text x="128" y="161">You press E</text><text x="357" y="161">The game gets a right click</text></g>
+</svg>
