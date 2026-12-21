@@ -16,8 +16,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Get AutoHotkey v2
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          Invoke-WebRequest https://www.autohotkey.com/download/ahk-v2.zip -OutFile "$env:RUNNER_TEMP\ahk.zip"
+          gh release download --repo AutoHotkey/AutoHotkey --pattern "AutoHotkey_2.*.zip" --output "$env:RUNNER_TEMP\ahk.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive "$env:RUNNER_TEMP\ahk.zip" "$env:RUNNER_TEMP\ahk"
 
       - name: The script loads
