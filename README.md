@@ -1,154 +1,104 @@
 # Remap
 
-A small, general purpose key remapper for Windows, built on AutoHotkey v2.
+Press one key, your program receives another. Remap is a single
+[AutoHotkey v2](https://www.autohotkey.com/) script you can read before you run
+it, with a window for setting it up and small text files for storing it.
 
-Remaps live in **profiles**: plain text files, each one scoped to the programs
-you choose. A profile only does anything while one of its programs is the
-window you are tabbed into, so you can leave it running all day. Several
-profiles can be on at once.
+It started as a fix for playing **Hotline Miami** on a laptop, where throwing is
+on right click and right clicking a trackpad is painful. That fix is included
+and on by default: **press `E` in the game and the game gets a right click.**
 
-It ships with a profile that fixes the awkward bit of Hotline Miami on a
-laptop:
+## Start
 
-```
-press E  ->  the game receives a right click   (throw and pick up)
-```
+1. Install AutoHotkey **v2** from [autohotkey.com](https://www.autohotkey.com/).
+2. Download [`Remap.ahk`](Remap.ahk) into a folder of its own and double click it.
+   It creates its `profiles` folder there.
+3. Play. The window opens on the first run, and after that:
 
-The `E` you press is cancelled, so the game never sees it. Only the right
-click arrives.
-
-## Quick start
-
-1. Install [AutoHotkey v2](https://www.autohotkey.com/) (v2.0 or newer, not v1).
-2. Download `Remap.ahk` and the `profiles` folder next to it.
-3. Double click `Remap.ahk`. A tray icon appears.
-
-**F9** opens the window, **F8** switches all remapping on and off. Both are
-configurable. If you only grab `Remap.ahk`, it writes the starter profiles
-itself the first time it runs.
-
-## The window
-
-| Pane | What it holds |
+| Key | Does |
 | --- | --- |
-| Profiles | Every profile in the folder. Tick one to switch it on. Double click for its name, description and programs. |
-| Keys | The remaps in the selected profile. Double click a row to edit it. |
-| Applies to | The programs the selected profile is limited to. **Choose programs** lists what is running, or lets you click the window you mean. |
+| `F9` | Opens the window (or click the tray icon) |
+| `F8` | Turns remapping on and off |
 
-**Choose programs** is the answer to "only while I am tabbed into this". Tick
-the programs, or hit *Pick a window* and click the game. Leave it empty and the
-profile works everywhere.
+Both can be changed or removed in **Options**, which also has **Start with Windows**.
 
-Editing anything writes it straight back to the profile file, so there is no
-save button to forget.
+## Profiles
 
-## Profiles that come with it
+A profile is a set of remapped keys and the programs they work in. Tick it to
+turn it on. It only acts while you are tabbed into one of its programs.
 
-| File | What it does | On by default |
+| Included | On | Does |
 | --- | --- | --- |
-| `hotline-miami.ini` | E throws and picks up, for trackpads. Scoped to `HotlineMiami.exe` and `HotlineMiami2.exe`. | **yes** |
-| `laptop-trackpad.ini` | Right Alt right clicks, Right Ctrl middle clicks, everywhere. | no |
-| `caps-lock-to-ctrl.ini` | Caps Lock acts as Ctrl. | no |
-| `arrow-keys-as-wasd.ini` | Arrow keys move in games that only read WASD. | no |
-| `no-windows-key.ini` | Swallows the Windows key so nothing gets minimised mid fight. | no |
+| Hotline Miami | yes | `E` is right click. `Q` for left click and the arrow keys for WASD are there too, switched off |
+| Laptop trackpad | no | Right `Alt` is right click, everywhere |
+| Caps Lock to Ctrl | no | Caps Lock acts as Ctrl |
+| Arrow keys as WASD | no | Walk with the arrow keys. Choose your game first |
+| No Windows key | no | Stops the Windows key from minimising your game |
 
-Copy one as a starting point for your own, or hit **New**.
+**Choose programs** lists what is running. Or press **Click on a window** and
+click the one you want.
 
-## The profile format
+If two profiles use the same key, the one made for the program you are in beats
+one that works everywhere. The window says so next to the key that loses.
 
-A profile is an ini file you can edit by hand or from the window:
+## Keys
+
+Press **Add key**, then **Press it**, and press the key instead of typing its name.
+
+| How | Does |
+| --- | --- |
+| Hold | Down for as long as you hold it. The default |
+| Tap | One quick press |
+| Toggle | Press for on, press again for off |
+| Turbo | Repeats while you hold it |
+
+The key you press is blocked, so `E` does not also reach the game as an `E`.
+Tick **Also send the key I pressed** if you want both.
+
+## Files
+
+Each profile is a file in `profiles`. Edit them by hand if you prefer: Remap
+picks up changes within a couple of seconds, and keeps your comments when it saves.
 
 ```ini
 [profile]
 name        = Hotline Miami
 description = Throw and pick up with E instead of right click.
 enabled     = yes
-match       = HotlineMiami.exe, HotlineMiami2.exe   ; blank = every program
+match       = Hotline*.exe
 
 [keys]
-e = RButton, block       ; press E, the game receives a right click
-q = LButton, off         ; off means the line is there but not doing anything
-f = MButton, off
+e     = RButton          ; throw / pick up
+q     = LButton, off     ; attack with Q as well
 ```
 
-One line per remap: `what I press = what the program receives, options`.
-Anything after `;` is a note and shows up in the window.
+- **`match`**: programs, separated by commas. `*` matches anything. Text that does
+  not end in `.exe` is looked for in the window title. Empty means every program.
+- **`[keys]`**: `key you press = what the program gets, options`
+- **Options**: `tap`, `toggle`, `turbo 60` (milliseconds), `pass` (also send the
+  original key), `off` (keep the line, do nothing).
+- **Targets**: any [AutoHotkey key name](https://www.autohotkey.com/docs/v2/KeyList.htm),
+  a combination such as `Ctrl+c`, or `none` to block the key.
+- `;` `=` `,` `+` and `[` mean something in the file, so write `Semicolon`,
+  `Equals`, `Comma`, `Plus` and `LeftBracket`.
 
-| Option | What it does |
-| --- | --- |
-| `hold` | Default. The target is held for exactly as long as you hold the key. |
-| `tap` | One press, one click, however long you hold the key. |
-| `toggle` | Press once to hold the target down, press again to let go. |
-| `turbo 60` | Repeats the target while you hold the key, every 60 ms. |
-| `block` | Default. The key you press is cancelled. |
-| `pass` | Also send the key you pressed, as well as the target. |
-| `off` | Keep the line but switch it off. |
+## If something is wrong
 
-A target of `none` swallows the key and sends nothing, which is how
-`no-windows-key.ini` works.
+- **Nothing happens in the game.** The window shows which profiles are active in
+  its top right corner. If yours is not, use **Choose programs**, then **Click on
+  a window**, and click the game.
+- **Still nothing.** If the game runs as administrator, Windows hides its keys
+  from Remap. Right click `Remap.ahk` and run it as administrator too.
+- **The trackpad stops while you hold a key.** That is Windows ignoring your palm,
+  not Remap. Look for touchpad sensitivity in Windows Settings, under Bluetooth &
+  devices, Touchpad, and choose the most sensitive option. Not every laptop has it.
+- **Online games.** Some anti-cheat systems do not allow AutoHotkey. Check first.
 
-`match` takes a comma separated list. Each entry is an executable
-(`HotlineMiami.exe`), part of a window title (`Photoshop`), or a raw
-AutoHotkey criterion (`ahk_class Notepad`).
+## Tests
 
-### When two profiles want the same key
+`tests\test.ahk` checks the file format and presses real keys into a fake game
+window. GitHub runs it on Windows for every change.
 
-The profile aimed at the program you are in beats a global one. So Caps Lock
-can be Ctrl everywhere while a game profile turns it into something else for
-that game only. The window marks the losing row **beaten by ...** so nothing is
-a mystery.
+## Licence
 
-## Key names
-
-Capture (in the edit window) records whatever you press, so you rarely need
-these:
-
-* Mouse: `LButton`, `RButton`, `MButton`, `XButton1`, `XButton2`, `WheelUp`, `WheelDown`
-* Keyboard: `a` to `z`, `0` to `9`, `Space`, `Enter`, `Tab`, `Escape`, `Shift`,
-  `Ctrl`, `Alt`, `CapsLock`, `Up`, `Down`, `Left`, `Right`, `F1` to `F12`,
-  `Numpad0` to `Numpad9`, `LWin`, `RWin`
-* `none` swallows the key
-
-The full list is the
-[AutoHotkey key list](https://www.autohotkey.com/docs/v2/KeyList.htm).
-
-## Options
-
-Behind the **Options** button: the on / off and window hotkeys, the send method
-(`Input`, or `Event` and `Play` for programs that ignore synthetic input),
-whether stuck keys are released automatically, on screen messages, and a one
-click **Run at Windows startup**. They live in `Remap.ini` next to the script.
-
-## Troubleshooting
-
-**Nothing happens.** Hover the tray icon. It says `off`, `waiting`, or
-`active: <profile>`. If it says waiting while your program is in front, the
-profile is scoped to a different executable; fix it with **Choose programs**.
-If you launched the program as administrator, run Remap as administrator too,
-or Windows will not let it send keys there.
-
-**A key feels stuck.** Press F8 twice, which releases everything. The watchdog
-normally catches this on its own within a third of a second.
-
-**The program ignores the key.** Switch *Send using* to `Event`, then `Play`.
-
-**It will not start.** You need AutoHotkey **v2**. A v1 install refuses the
-script with a version error.
-
-## Why AutoHotkey and not Python
-
-Because you should be able to read what you are running. AutoHotkey installs
-once and runs a plain `.ahk` text file, so nothing here is a mystery binary.
-Python would mean either shipping a compiled `.exe`, which is exactly the thing
-that looks dangerous, or asking everyone to install Python plus packages for
-low level keyboard hooks that AutoHotkey does natively and better. The whole
-thing is one readable file and a folder of text.
-
-## Requirements
-
-* Windows
-* AutoHotkey v2.0 or newer
-
-## License
-
-GPL-3.0, see [LICENSE](LICENSE).
+[GPL-3.0](LICENSE)
