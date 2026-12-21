@@ -1,64 +1,76 @@
 # Remap
 
-Press one key, your program receives another. Remap is a single
-[AutoHotkey v2](https://www.autohotkey.com/) script you can read before you run
-it, with a window for setting it up and small text files for storing it.
+Press one key, your game gets another. Made for playing Hotline Miami on a laptop, works in any program.
 
-It started as a fix for playing **Hotline Miami** on a laptop, where throwing is
-on right click and right clicking a trackpad is painful. That fix is included
-and on by default: **press `E` in the game and the game gets a right click.**
+<a href="https://www.autohotkey.com/"><img src="docs/get-autohotkey.svg" alt="1. Get AutoHotkey"></a>&nbsp;
+<a href="https://github.com/shibeeee/remap-with-AHK/archive/refs/heads/main.zip"><img src="docs/get-remap.svg" alt="2. Get Remap"></a>
 
-## Start
+You need both. Then follow the [install steps](#install).
 
-1. Install AutoHotkey **v2** from [autohotkey.com](https://www.autohotkey.com/).
-2. Download [`Remap.ahk`](Remap.ahk) into a folder of its own and double click it.
-   It creates its `profiles` folder there.
-3. Play. The window opens on the first run, and after that:
+**No exe.** Remap is one [AutoHotkey](https://www.autohotkey.com/) script. You can open it in Notepad and read all of it before you run it.
 
-| Key | Does |
-| --- | --- |
-| `F9` | Opens the window (or click the tray icon) |
-| `F8` | Turns remapping on and off |
+![You press E, the game gets a right click](docs/press-e.svg)
 
-Both can be changed or removed in **Options**, which also has **Start with Windows**.
+Throwing in Hotline Miami is on right click, and right clicking a trackpad mid-fight is painful. So `E` does it instead. That profile is included and already on.
 
-## Profiles
+> **Playing online?** Some anti-cheat systems don't allow AutoHotkey. Check your game's rules first.
 
-A profile is a set of remapped keys and the programs they work in. Tick it to
-turn it on. It only acts while you are tabbed into one of its programs.
+## What it does
 
-| Included | On | Does |
-| --- | --- | --- |
-| Hotline Miami | yes | `E` is right click. `Q` for left click and the arrow keys for WASD are there too, switched off |
-| Laptop trackpad | no | Right `Alt` is right click, everywhere |
-| Caps Lock to Ctrl | no | Caps Lock acts as Ctrl |
-| Arrow keys as WASD | no | Walk with the arrow keys. Choose your game first |
-| No Windows key | no | Stops the Windows key from minimising your game |
+- **Only where you want it.** Each profile works in the programs you choose and does nothing anywhere else.
+- **No typing key names.** Click **Press it**, then press the key, mouse button or combination.
+- **Your old key is blocked.** `E` doesn't also reach the game as an `E`, unless you ask for both.
+- **Nothing gets stuck.** Tab away while holding a key and it's let go for you.
+- **Plain text files.** Every profile is a small file you can read, edit and share.
 
-**Choose programs** lists what is running. Or press **Click on a window** and
-click the one you want.
+![The Remap window: profiles on the left, the selected profile's keys on the right](docs/window.png)
 
-If two profiles use the same key, the one made for the program you are in beats
-one that works everywhere. The window says so next to the key that loses.
+## Install
 
-## Keys
+You need Windows and AutoHotkey **v2**. Version 1 won't work.
 
-Press **Add key**, then **Press it**, and press the key instead of typing its name.
+1. Install [AutoHotkey v2](https://www.autohotkey.com/).
+2. Download [Remap](https://github.com/shibeeee/remap-with-AHK/archive/refs/heads/main.zip) and unzip it.
+3. Double click `Remap.ahk`. The window opens the first time.
+4. Start the game and press `E`.
 
-| How | Does |
-| --- | --- |
-| Hold | Down for as long as you hold it. The default |
+`F9` opens the window again and `F8` turns remapping on and off. You can change both in **Options**, where you can also have it start with Windows.
+
+To uninstall, untick **Start with Windows** if you turned it on, exit Remap from its tray icon and delete the folder.
+
+## Included profiles
+
+| Profile | On | What it does |
+|---|---|---|
+| Hotline Miami | Yes | `E` is right click. `Q` as left click and arrow keys as WASD are in there too, switched off |
+| Laptop trackpad | No | Right `Alt` is right click, everywhere |
+| Caps Lock to Ctrl | No | Caps Lock acts as Ctrl |
+| Arrow keys as WASD | No | Walk with the arrow keys. Choose your game before you turn it on |
+| No Windows key | No | Stops the Windows key from minimising your game |
+
+Tick a profile to turn it on. If two use the same key, the one made for the program you're in wins.
+
+## Add your own
+
+<img src="docs/edit-key.png" width="448" alt="Editing a key: E sends RButton, which is right click">
+
+| How | What happens |
+|---|---|
+| Hold | Down for as long as you hold it |
 | Tap | One quick press |
 | Toggle | Press for on, press again for off |
 | Turbo | Repeats while you hold it |
 
-The key you press is blocked, so `E` does not also reach the game as an `E`.
-Tick **Also send the key I pressed** if you want both.
+## If nothing happens
 
-## Files
+1. Press `F9`, pick the profile, then **Choose programs**, **Click on a window**, and click the game.
+2. If the game runs as administrator, right click `Remap.ahk` and run it as administrator too.
 
-Each profile is a file in `profiles`. Edit them by hand if you prefer: Remap
-picks up changes within a couple of seconds, and keeps your comments when it saves.
+If the trackpad stops moving while you hold a key, that's Windows ignoring your palm. Try the most sensitive setting under Settings, Bluetooth & devices, Touchpad. Not every laptop has it.
+
+## Profile files
+
+They're in the `profiles` folder. Remap picks up your edits within a couple of seconds and keeps your comments.
 
 ```ini
 [profile]
@@ -72,33 +84,16 @@ e     = RButton          ; throw / pick up
 q     = LButton, off     ; attack with Q as well
 ```
 
-- **`match`**: programs, separated by commas. `*` matches anything. Text that does
-  not end in `.exe` is looked for in the window title. Empty means every program.
-- **`[keys]`**: `key you press = what the program gets, options`
-- **Options**: `tap`, `toggle`, `turbo 60` (milliseconds), `pass` (also send the
-  original key), `off` (keep the line, do nothing).
-- **Targets**: any [AutoHotkey key name](https://www.autohotkey.com/docs/v2/KeyList.htm),
-  a combination such as `Ctrl+c`, or `none` to block the key.
-- `;` `=` `,` `+` and `[` mean something in the file, so write `Semicolon`,
-  `Equals`, `Comma`, `Plus` and `LeftBracket`.
-
-## If something is wrong
-
-- **Nothing happens in the game.** The window shows which profiles are active in
-  its top right corner. If yours is not, use **Choose programs**, then **Click on
-  a window**, and click the game.
-- **Still nothing.** If the game runs as administrator, Windows hides its keys
-  from Remap. Right click `Remap.ahk` and run it as administrator too.
-- **The trackpad stops while you hold a key.** That is Windows ignoring your palm,
-  not Remap. Look for touchpad sensitivity in Windows Settings, under Bluetooth &
-  devices, Touchpad, and choose the most sensitive option. Not every laptop has it.
-- **Online games.** Some anti-cheat systems do not allow AutoHotkey. Check first.
+- **`match`** lists programs, separated by commas. `*` matches anything. Text that doesn't end in `.exe` is looked for in the window title. Empty means every program.
+- **`[keys]`** is `key you press = what the program gets, options`.
+- **Options** are `tap`, `toggle`, `turbo 60` (milliseconds), `pass` (also send the original key) and `off` (keep the line, do nothing).
+- **Targets** are any [AutoHotkey key name](https://www.autohotkey.com/docs/v2/KeyList.htm), a combination such as `Ctrl+c`, or `none` to block the key.
+- Write `;` `=` `,` `+` `[` as `Semicolon`, `Equals`, `Comma`, `Plus`, `LeftBracket`.
 
 ## Tests
 
-`tests\test.ahk` checks the file format and presses real keys into a fake game
-window. GitHub runs it on Windows for every change.
+`tests/test.ahk` checks the file format and presses real keys into a stand-in game window. GitHub runs it on Windows for every change, and takes the screenshots above. It hasn't been tested in Hotline Miami itself yet.
 
-## Licence
+## License
 
-[GPL-3.0](LICENSE)
+[GPL-3.0](LICENSE). Not affiliated with Hotline Miami, its makers or AutoHotkey.
