@@ -1,6 +1,7 @@
 # Runs Capswap, presses real keys, and checks what a game would get.
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = 'Stop'
+$env:CAPSWAP_TRACE = "$env:RUNNER_TEMP\trace.txt"
 . "$PSScriptRoot\input.ps1"
 
 $app = Start-Capswap $Exe @{ 'profiles\test.ini' = @'
@@ -52,10 +53,11 @@ try {
     [Input]::Mouse(0x800, -120)
     Check 'wheel down is left alone' $game.Read() 'Wheel'
 
-    foreach ($i in 1..100) { [Input]::Press('E', 1); [Input]::Press('A', 1) }
+    foreach ($i in 1..500) { [Input]::Press('E', 1); [Input]::Press('A', 1) }
     $all = $game.Read() -split ' '
-    Check 'mashing: right clicks' @($all -eq '+Right').Count 100
-    Check 'mashing: other keys' @($all -eq '-A').Count 100
+    for ($n = 0; $n -lt $all.Count; $n++) { if ($all[$n] -like '?E') { "      leak at $n of $($all.Count): $($all[[Math]::Max(0,$n-5)..($n+5)])" } }
+    Check 'mashing: right clicks' @($all -eq '+Right').Count 500
+    Check 'mashing: other keys' @($all -eq '-A').Count 500
     Check 'mashing: leaks' @($all -like '?E').Count 0
 
     [void](Press Y)
@@ -83,4 +85,5 @@ try {
 } finally {
     if (!$app.HasExited) { $app.Kill() }
 }
+"trace:"; Get-Content $env:CAPSWAP_TRACE | ForEach-Object { "trace $_" }
 if ($script:failed) { "$script:failed failed"; exit 1 }

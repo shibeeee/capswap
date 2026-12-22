@@ -222,6 +222,7 @@ impl App {
         Timer::single_shot(Duration::from_millis(30), || {
             with_app(|a| {
                 a.style_title_bar();
+                platform::trace(format!("show: {:?}", a.window()));
                 if let Some(window) = a.window() {
                     platform::bring_to_front(window);
                 }

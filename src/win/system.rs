@@ -229,6 +229,8 @@ pub fn bring_to_front(window: isize) {
         let mut nothing: INPUT = std::mem::zeroed();
         nothing.r#type = INPUT_MOUSE;
         SendInput(1, &nothing, size_of::<INPUT>() as i32);
-        SetForegroundWindow(window as HWND);
+        let before = GetForegroundWindow();
+        let ok = SetForegroundWindow(window as HWND);
+        crate::platform::trace(format!("front: window {window:x} was {before:?} ok {ok} now {:?}", GetForegroundWindow()));
     }
 }

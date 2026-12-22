@@ -99,7 +99,7 @@ function Start-Capswap([string]$Exe, [hashtable]$Files, [string[]]$Arguments) {
     [void](New-Item -ItemType Directory "$dir\profiles")
     Copy-Item $Exe "$dir\Capswap.exe"
     foreach ($name in $Files.Keys) { Set-Content -Encoding ASCII "$dir\$name" $Files[$name] }
-    $process = Start-Process "$dir\Capswap.exe" -ArgumentList $Arguments -PassThru
+    $process = if ($Arguments) { Start-Process "$dir\Capswap.exe" -ArgumentList $Arguments -PassThru } else { Start-Process "$dir\Capswap.exe" -PassThru }
     Start-Sleep 3
     if ($process.HasExited) { throw "Capswap closed by itself, exit code $($process.ExitCode)" }
     $process

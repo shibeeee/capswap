@@ -85,7 +85,10 @@ thread_local! {
 /// again by then, because sending calls straight back into our hooks.
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     let (result, keys) = STATE.with(|cell| {
-        let mut cell = cell.try_borrow_mut().ok()?;
+        let Ok(mut cell) = cell.try_borrow_mut() else {
+            crate::platform::trace("BUSY".into());
+            return None;
+        };
         let state = cell.as_mut()?;
         let result = f(state);
         state.update_mouse_hook();
@@ -203,6 +206,7 @@ impl State {
             self.engine.focus(None)
         };
         if let Some(names) = changed {
+            crate::platform::trace(format!("active {names:?} front {:?} pid {pid}", self.front));
             (self.emit)(Event::Active(names));
         }
     }
@@ -274,6 +278,18 @@ fn app_under_pointer() -> Option<String> {
 }
 
 unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+    let info = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
+    let start = Instant::now();
+    let late = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(info.time);
+    let result = unsafe { on_key2(code, message, data) };
+    let took = start.elapsed().as_millis();
+    if late > 60 && late < 100000 || took > 30 {
+        crate::platform::trace(format!("slow: key {} late {late} took {took} result {result}", info.vkCode));
+    }
+    result
+}
+
+unsafe fn on_key2(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
         // 255 is not a key, some keyboards send it along with special ones.
