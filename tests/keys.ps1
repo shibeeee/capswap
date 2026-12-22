@@ -76,6 +76,7 @@ try {
     [void](Press F9)
     Start-Sleep 1
     Check 'F9 opens the window' ((Get-Process -Id $app.Id).MainWindowTitle) 'Capswap'
+    Check 'and brings it to the front' ([Input]::GetForegroundWindow() -eq [Input]::FindWindow($null, 'Capswap')) $true
     $second = Start-Process $app.Path -PassThru
     Check 'only one copy runs' $second.WaitForExit(5000) $true
     Check 'the first copy is still there' $app.HasExited $false
