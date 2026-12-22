@@ -14,7 +14,10 @@ public static class Input {
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, int data, UIntPtr extra);
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    delegate bool EachWindow(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr l);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Point p);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
@@ -25,7 +28,18 @@ public static class Input {
 
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
 
-    public static bool IsOpen(string title) { return IsWindowVisible(FindWindow(null, title)); }
+    // The window you can see. Apps also have invisible helper windows.
+    public static IntPtr WindowOf(int process) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            int pid; RECT r;
+            GetWindowThreadProcessId(h, out pid);
+            GetWindowRect(h, out r);
+            if (pid == process && IsWindowVisible(h) && r.Right - r.Left > 200) found = h;
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     public static bool IsDown(Keys k) { return GetAsyncKeyState((int)k) < 0; }
     public static void Key(Keys k, bool down) {
         bool extended = k == Keys.Up || k == Keys.Down || k == Keys.Left || k == Keys.Right;

@@ -52,13 +52,3 @@ const US: &[(char, u16)] = &[
     (';', 0xBA), ('=', 0xBB), (',', 0xBC), ('-', 0xBD), ('.', 0xBE), ('/', 0xBF), ('`', 0xC0),
     ('[', 0xDB), ('\\', 0xDC), (']', 0xDD), ('\'', 0xDE),
 ];
-
-/// TEMPORARY
-pub fn trace(text: String) {
-    use std::io::Write;
-    if let Some(path) = std::env::var_os("CAPSWAP_TRACE")
-        && let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path)
-    {
-        let _ = writeln!(f, "{text}");
-    }
-}

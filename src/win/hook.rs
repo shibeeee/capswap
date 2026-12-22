@@ -75,27 +75,26 @@ struct State {
     front_is_ours: bool,
     mouse_hook: HHOOK,
     emit: Box<dyn Fn(Event)>,
+    keys: Sender<Vec<SendKey>>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` on the state, then sends the keys it asked for. The state is free
-/// again by then, because sending calls straight back into our hooks.
+/// Runs `f` on the state, then sends the keys it asked for.
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
-    let (result, keys) = STATE.with(|cell| {
-        let Ok(mut cell) = cell.try_borrow_mut() else {
-            crate::platform::trace("BUSY".into());
-            return None;
-        };
+    STATE.with(|cell| {
+        let mut cell = cell.try_borrow_mut().ok()?;
         let state = cell.as_mut()?;
         let result = f(state);
         state.update_mouse_hook();
-        Some((result, std::mem::take(&mut state.engine.out)))
-    })?;
-    send_keys(&keys);
-    Some(result)
+        let keys = std::mem::take(&mut state.engine.out);
+        if !keys.is_empty() {
+            let _ = state.keys.send(keys);
+        }
+        Some(result)
+    })
 }
 
 fn run(inbox: Receiver<Command>, ready: Sender<u32>, emit: Box<dyn Fn(Event)>) {
@@ -104,6 +103,13 @@ fn run(inbox: Receiver<Command>, ready: Sender<u32>, emit: Box<dyn Fn(Event)>) {
         // Creates the message queue, so commands sent right away are not lost.
         PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        // Sending from inside a hook can lock up against the next key press until
+        // Windows gives up on us and lets that key through, so another thread sends.
+        let (keys, outbox) = channel::<Vec<SendKey>>();
+        let sender = std::thread::spawn(move || {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            outbox.iter().for_each(|keys| send_keys(&keys));
+        });
         STATE.set(Some(State {
             engine: Engine::default(),
             enabled: true,
@@ -116,6 +122,7 @@ fn run(inbox: Receiver<Command>, ready: Sender<u32>, emit: Box<dyn Fn(Event)>) {
             front_is_ours: false,
             mouse_hook: null_mut(),
             emit,
+            keys,
         }));
         let module = GetModuleHandleW(std::ptr::null());
         let mut keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module, 0);
@@ -150,6 +157,12 @@ fn run(inbox: Receiver<Command>, ready: Sender<u32>, emit: Box<dyn Fn(Event)>) {
                     Err(TryRecvError::Disconnected) => {
                         with_state(|s| s.engine.release_all());
                         UnhookWindowsHookEx(keyboard);
+                        if let Some(state) = STATE.take()
+                            && !state.mouse_hook.is_null()
+                        {
+                            UnhookWindowsHookEx(state.mouse_hook);
+                        }
+                        let _ = sender.join();
                         return;
                     }
                 }
@@ -206,7 +219,6 @@ impl State {
             self.engine.focus(None)
         };
         if let Some(names) = changed {
-            crate::platform::trace(format!("active {names:?} front {:?} pid {pid}", self.front));
             (self.emit)(Event::Active(names));
         }
     }
@@ -278,18 +290,6 @@ fn app_under_pointer() -> Option<String> {
 }
 
 unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-    let info = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
-    let start = Instant::now();
-    let late = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(info.time);
-    let result = unsafe { on_key2(code, message, data) };
-    let took = start.elapsed().as_millis();
-    if late > 60 && late < 100000 || took > 30 {
-        crate::platform::trace(format!("slow: key {} late {late} took {took} result {result}", info.vkCode));
-    }
-    result
-}
-
-unsafe fn on_key2(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
         // 255 is not a key, some keyboards send it along with special ones.
@@ -355,9 +355,6 @@ unsafe extern "system" fn on_window_event(
 }
 
 fn send_keys(list: &[SendKey]) {
-    if list.is_empty() {
-        return;
-    }
     let inputs: Vec<INPUT> = list.iter().map(|&(key, down)| input(key, down)).collect();
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
 }

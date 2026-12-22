@@ -14,7 +14,7 @@ foreach ($file in Get-ChildItem "$PSScriptRoot\..\profiles\*.ini") {
 }
 $app = Start-Capswap $Exe $files
 try {
-    $window = [Input]::FindWindow($null, 'Capswap')
+    $window = [Input]::WindowOf($app.Id)
     [Input]::Front($window)
     Start-Sleep 1
     [Input]::Picture($window, "$Out\window.png")
