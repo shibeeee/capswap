@@ -1,0 +1,30 @@
+[package]
+name = "capswap"
+version = "3.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Turn one key into another, only in the apps you choose."
+repository = "https://github.com/shibeeee/remap-with-AHK"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "system-tray", "accessibility", "raw-window-handle-06"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media",
+    "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading",
+    "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

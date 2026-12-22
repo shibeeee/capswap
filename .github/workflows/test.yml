@@ -11,34 +11,41 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get AutoHotkey v2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download --repo AutoHotkey/AutoHotkey --pattern "AutoHotkey_2.*.zip" --output "$env:RUNNER_TEMP\ahk.zip"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Expand-Archive "$env:RUNNER_TEMP\ahk.zip" "$env:RUNNER_TEMP\ahk"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
-      - name: The script loads
-        run: |
-          & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 /validate Remap.ahk | Out-Host
-          exit $LASTEXITCODE
+      - name: Unit tests
+        run: cargo test --release --lib --locked
 
-      - name: Tests
-        run: |
-          & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 tests\test.ahk | Out-Host
-          exit $LASTEXITCODE
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Press real keys
+        shell: powershell
+        run: tests\keys.ps1 target\release\capswap.exe
 
       - name: Take screenshots
-        run: |
-          & "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" /ErrorStdOut=UTF-8 tests\screenshots.ahk "$env:RUNNER_TEMP\shots" | Out-Host
-          exit $LASTEXITCODE
+        shell: powershell
+        run: tests\screenshots.ps1 target\release\capswap.exe "$env:RUNNER_TEMP\shots"
+
+      - run: Copy-Item target\release\capswap.exe "$env:RUNNER_TEMP\Capswap.exe"
 
       - uses: actions/upload-artifact@v4
         with:
+          name: Capswap
+          path: ${{ runner.temp }}/Capswap.exe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
           name: screenshots
           path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

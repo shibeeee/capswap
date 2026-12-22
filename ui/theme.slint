@@ -1,0 +1,50 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // Palette.color-scheme can be "unknown", which means whatever Windows uses.
+    property <brush> ink: Palette.accent-foreground;
+    out property <bool> dark: root.ink == #000000;
+    out property <color> window: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> row-hover: dark ? #303030 : #f4f4f4;
+    out property <color> chosen: dark ? #454545 : #ffffff;
+    out property <color> dialog: dark ? #2b2b2b : #ffffff;
+    out property <color> well: dark ? #202020 : #f3f3f3;
+    out property <color> stroke: dark ? #3a3a3a : #e3e3e3;
+    out property <color> text: dark ? #ffffff : #1b1b1b;
+    out property <color> quiet: dark ? #c5c5c5 : #5d5d5d;
+    out property <color> hover: dark ? #2d2d2d : #eaeaea;
+    out property <color> accent: Palette.accent-background;
+    out property <color> warning: dark ? #fce100 : #8a5a00;
+    out property <color> danger: dark ? #ff99a4 : #c42b1c;
+    // Keycaps
+    out property <color> cap-top: dark ? #454545 : #ffffff;
+    out property <color> cap-side: dark ? #151515 : #c9c9c9;
+    out property <color> cap-edge: dark ? #5a5a5a : #d6d6d6;
+}
+
+export enum Glyph {
+    none, mouse-left, mouse-right, mouse-middle, mouse-up, mouse-down, mouse-side, blocked,
+}
+
+export struct Cap {
+    label: string,
+    glyph: Glyph,
+}
+
+export global Icons {
+    out property <image> arrow: @image-url("icons/arrow.svg");
+    out property <image> add: @image-url("icons/add.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> more: @image-url("icons/more.svg");
+    out property <image> warning: @image-url("icons/warning.svg");
+    public pure function glyph(g: Glyph) -> image {
+        g == Glyph.mouse-left ? @image-url("icons/mouse-left.svg")
+        : g == Glyph.mouse-right ? @image-url("icons/mouse-right.svg")
+        : g == Glyph.mouse-middle ? @image-url("icons/mouse-middle.svg")
+        : g == Glyph.mouse-up ? @image-url("icons/mouse-up.svg")
+        : g == Glyph.mouse-down ? @image-url("icons/mouse-down.svg")
+        : g == Glyph.mouse-side ? @image-url("icons/mouse-side.svg")
+        : @image-url("icons/blocked.svg")
+    }
+}
