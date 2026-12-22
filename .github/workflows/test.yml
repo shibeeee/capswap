@@ -33,6 +33,7 @@ jobs:
         run: tests\keys.ps1 target\release\capswap.exe
 
       - name: Take screenshots
+        if: ${{ !cancelled() }}
         shell: powershell
         run: tests\screenshots.ps1 target\release\capswap.exe "$env:RUNNER_TEMP\shots"
 

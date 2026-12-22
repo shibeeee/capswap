@@ -224,6 +224,11 @@ pub fn bring_to_front(window: isize) {
         if IsIconic(window as HWND) != 0 {
             ShowWindow(window as HWND, SW_RESTORE);
         }
+        // Windows only lets an app come forward if it had the last input, so
+        // send an empty mouse event first.
+        let mut nothing: INPUT = std::mem::zeroed();
+        nothing.r#type = INPUT_MOUSE;
+        SendInput(1, &nothing, size_of::<INPUT>() as i32);
         SetForegroundWindow(window as HWND);
     }
 }
