@@ -1,0 +1,631 @@
+import { Button, CheckBox, LineEdit, Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
+import { Theme, Icons, Cap, Glyph } from "theme.slint";
+import { Icon, Caps, QuietButton, Card, Line, SettingRow, Segments, Dialog } from "parts.slint";
+
+export { Cap, Glyph }
+
+export struct ProfileRow { name: string, enabled: bool, active: bool }
+export struct KeyRow {
+    from: Cap, to: [Cap], how: string, note: string, warning: string, enabled: bool, pressed: bool,
+}
+export struct AppRow { exe: string, title: string, chosen: bool }
+
+export enum Page { profile, settings }
+export enum Open { nothing, key, apps, details, delete }
+export enum Recording { nothing, from, to, toggle-shortcut, open-shortcut, app }
+
+export global Ui {
+    in-out property <Page> page;
+    in-out property <Open> open;
+    in-out property <Recording> recording;
+    in property <string> version;
+    in property <string> message;
+    callback close-message();
+
+    in-out property <bool> enabled: true;
+    callback set-enabled(bool);
+
+    in property <[ProfileRow]> profiles;
+    in-out property <int> current;
+    in property <string> name;
+    in property <string> description;
+    in property <string> apps;
+    in property <bool> profile-enabled;
+    in property <[KeyRow]> keys;
+    callback select(int);
+    callback set-profile-enabled(bool);
+    callback new-profile();
+    in property <bool> details-is-new;
+    in property <string> details-name;
+    in property <string> details-description;
+    callback edit-details();
+    callback save-details(string, string);
+    callback duplicate();
+    callback delete-profile();
+    callback set-key-enabled(int, bool);
+
+    // The dialog for one key
+    in property <bool> key-is-new;
+    in property <[Cap]> key-from;
+    in property <[Cap]> key-to;
+    in-out property <int> key-mode;
+    in-out property <float> key-interval: 60;
+    in-out property <bool> key-pass;
+    in-out property <string> key-note;
+    in property <string> key-problem;
+    callback edit-key(int);
+    callback add-key();
+    callback record(Recording);
+    callback pick-target(string);
+    callback save-key();
+    callback remove-key();
+
+    // The dialog for choosing apps
+    in property <[AppRow]> app-rows;
+    in property <int> chosen-apps;
+    callback edit-apps();
+    callback refresh-apps();
+    callback choose-app(int, bool);
+    callback add-app(string);
+    callback save-apps();
+    callback close-dialog();
+
+    // Settings
+    in-out property <bool> autostart;
+    callback set-autostart(bool);
+    in-out property <int> theme;
+    callback set-theme(int);
+    in property <[Cap]> toggle-shortcut;
+    in property <[Cap]> open-shortcut;
+    callback clear-shortcut(Recording);
+    in property <bool> admin;
+    callback restart-as-admin();
+    callback open-folder();
+}
+
+component Sidebar inherits Rectangle {
+    width: 212px;
+    VerticalLayout {
+        padding: 8px;
+        padding-top: 12px;
+        spacing: 4px;
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for p[i] in Ui.profiles: item := Rectangle {
+                    property <bool> selected: Ui.page == Page.profile && Ui.current == i;
+                    height: 36px;
+                    border-radius: 4px;
+                    background: self.selected || touch.has-hover ? Theme.hover : transparent;
+                    border-width: focus.has-focus ? 2px : 0px;
+                    border-color: Theme.text;
+                    accessible-role: list-item;
+                    accessible-label: p.name;
+                    accessible-item-selected: self.selected;
+                    accessible-action-default => { Ui.select(i); }
+                    if item.selected: Rectangle {
+                        x: 0px; width: 3px; height: 16px; border-radius: 1.5px; background: Theme.accent;
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: p.name;
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if p.enabled: Text {
+                            text: p.active ? @tr("In use") : @tr("On");
+                            color: p.active ? Theme.accent : Theme.quiet;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    focus := FocusScope {
+                        focus-on-click: false;
+                        key-pressed(e) => {
+                            if e.text == " " || e.text == Key.Return { Ui.select(i); return accept; }
+                            reject
+                        }
+                    }
+                    touch := TouchArea { clicked => { Ui.select(i); } }
+                }
+                QuietButton { icon: Icons.add; text: @tr("New profile"); clicked => { Ui.new-profile(); } }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.stroke; }
+        HorizontalLayout {
+            height: 44px;
+            padding-left: 12px;
+            padding-right: 8px;
+            spacing: 8px;
+            Text { text: @tr("Remapping"); color: Theme.text; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+            Switch { checked <=> Ui.enabled; toggled => { Ui.set-enabled(self.checked); } accessible-label: @tr("Remapping"); }
+        }
+        QuietButton {
+            icon: Icons.settings;
+            text: @tr("Settings");
+            selected: Ui.page == Page.settings;
+            clicked => { Ui.page = Page.settings; }
+        }
+    }
+}
+
+global Columns {
+    out property <length> from: 132px;
+    out property <length> to: 208px;
+    out property <length> gap: 28px;
+}
+
+component KeyLine inherits Rectangle {
+    in property <KeyRow> entry;
+    in property <int> index;
+    height: 48px;
+    background: touch.has-hover ? Theme.row-hover : transparent;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.text;
+    accessible-role: button;
+    accessible-label: entry.from.label;
+    accessible-action-default => { Ui.edit-key(index); }
+    touch := TouchArea { clicked => { Ui.edit-key(index); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { Ui.edit-key(index); return accept; }
+            reject
+        }
+    }
+    if index > 0: Rectangle { y: 0px; height: 1px; background: Theme.stroke; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 18px;
+        HorizontalLayout {
+            opacity: entry.enabled && Ui.profile-enabled ? 1 : 0.5;
+            width: max(Columns.from + Columns.gap + Columns.to, self.preferred-width);
+            HorizontalLayout {
+                width: Columns.from;
+                alignment: start;
+                Caps { caps: [entry.from]; pressed: entry.pressed; }
+            }
+            VerticalLayout {
+                width: Columns.gap;
+                alignment: center;
+                Icon { x: 0px; source: Icons.arrow; colorize: Theme.quiet; width: 14px; height: 14px; }
+            }
+            HorizontalLayout {
+                min-width: Columns.to;
+                alignment: start;
+                Caps { caps: entry.to; pressed: entry.pressed; }
+            }
+        }
+        Text {
+            text: entry.warning != "" ? entry.warning : entry.how == "" ? entry.note : entry.note == "" ? entry.how : entry.how + ". " + entry.note;
+            color: entry.warning != "" ? Theme.warning : Theme.quiet;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            padding-left: 12px;
+            Switch {
+                checked: entry.enabled;
+                toggled => { Ui.set-key-enabled(index, self.checked); }
+                accessible-label: entry.from.label;
+            }
+        }
+    }
+}
+
+component ColumnTitle inherits Text {
+    color: Theme.quiet;
+    font-size: 12px;
+    vertical-alignment: center;
+}
+
+component ProfilePage inherits VerticalLayout {
+    padding: 20px;
+    padding-top: 12px;
+    padding-bottom: 0px;
+    HorizontalLayout {
+        height: 40px;
+        spacing: 8px;
+        Text {
+            text: Ui.name;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if Ui.profiles.length > 0: HorizontalLayout {
+            spacing: 6px;
+            menu := ContextMenuArea {
+                width: 36px;
+                Menu {
+                    MenuItem { title: @tr("Rename"); activated => { Ui.edit-details(); } }
+                    MenuItem { title: @tr("Duplicate"); activated => { Ui.duplicate(); } }
+                    MenuItem { title: @tr("Delete"); activated => { Ui.open = Open.delete; } }
+                }
+                QuietButton {
+                    icon: Icons.more;
+                    label: @tr("More");
+                    clicked => { menu.show({ x: 0px, y: 40px }); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                padding-right: 19px;
+                Switch {
+                    checked: Ui.profile-enabled;
+                    toggled => { Ui.set-profile-enabled(self.checked); }
+                    accessible-label: Ui.name;
+                }
+            }
+        }
+    }
+    if Ui.description != "": Text { text: Ui.description; color: Theme.quiet; font-size: 13px; wrap: word-wrap; }
+
+    if Ui.profiles.length == 0: HorizontalLayout {
+        alignment: start;
+        padding-top: 8px;
+        Button { text: @tr("New profile"); clicked => { Ui.new-profile(); } }
+    }
+    if Ui.profiles.length > 0: HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 10px;
+        Text { text: @tr("Works in"); color: Theme.quiet; font-size: 13px; vertical-alignment: center; }
+        Text { text: Ui.apps; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        Button { text: @tr("Choose apps"); clicked => { Ui.edit-apps(); } }
+        Button { text: @tr("Add key"); primary: true; clicked => { Ui.add-key(); } }
+    }
+    if Ui.keys.length > 0: Rectangle {
+        vertical-stretch: 1;
+        Card {
+            y: 0px;
+            height: min(parent.height - 20px, Ui.keys.length * 48px + 31px);
+            clip: true;
+            VerticalLayout {
+                padding: 1px;
+                HorizontalLayout {
+                    height: 28px;
+                    padding-left: 16px;
+                    ColumnTitle { text: @tr("Key"); width: Columns.from + Columns.gap; }
+                    ColumnTitle { text: @tr("Sends"); width: Columns.to; }
+                    ColumnTitle { text: @tr("Note"); }
+                }
+                Rectangle { height: 1px; background: Theme.stroke; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for row[i] in Ui.keys: KeyLine { entry: row; index: i; }
+                    }
+                }
+            }
+        }
+    }
+    if Ui.keys.length == 0: Rectangle { vertical-stretch: 1; }
+}
+
+component Shortcut inherits HorizontalLayout {
+    in property <[Cap]> caps;
+    in property <Recording> which;
+    spacing: 8px;
+    alignment: end;
+    if Ui.recording == root.which: Text {
+        text: @tr("Press a key. Esc cancels."); color: Theme.accent; font-size: 13px; vertical-alignment: center;
+    }
+    if Ui.recording != root.which && root.caps.length > 0: Caps { caps: root.caps; size: 28px; }
+    if Ui.recording != root.which && root.caps.length == 0: Text {
+        text: @tr("None"); color: Theme.quiet; font-size: 14px; vertical-alignment: center;
+    }
+    Button { text: @tr("Change"); enabled: Ui.recording != root.which; clicked => { Ui.record(root.which); } }
+    if root.caps.length > 0: Button { text: @tr("Clear"); clicked => { Ui.clear-shortcut(root.which); } }
+}
+
+component SettingsPage inherits VerticalLayout {
+    padding: 20px;
+    padding-top: 12px;
+    spacing: 14px;
+    alignment: start;
+    Text { text: @tr("Settings"); height: 40px; color: Theme.text; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+    Card {
+        VerticalLayout {
+            SettingRow {
+                title: @tr("Start with Windows");
+                Switch { checked <=> Ui.autostart; toggled => { Ui.set-autostart(self.checked); } accessible-label: @tr("Start with Windows"); }
+            }
+            Line { }
+            SettingRow {
+                title: @tr("Theme");
+                Segments {
+                    width: 240px;
+                    options: [@tr("System"), @tr("Light"), @tr("Dark")];
+                    current: Ui.theme;
+                    chosen(i) => { Ui.theme = i; Ui.set-theme(i); }
+                }
+            }
+            Line { }
+            SettingRow {
+                title: @tr("Turn remapping on or off");
+                Shortcut { caps: Ui.toggle-shortcut; which: Recording.toggle-shortcut; }
+            }
+            Line { }
+            SettingRow {
+                title: @tr("Open Capswap");
+                Shortcut { caps: Ui.open-shortcut; which: Recording.open-shortcut; }
+            }
+            Line { }
+            SettingRow {
+                title: Ui.admin ? @tr("Running as administrator") : @tr("Run as administrator");
+                detail: Ui.admin ? "" : @tr("Needed when the game itself runs as administrator.");
+                if !Ui.admin: Button { text: @tr("Restart as administrator"); clicked => { Ui.restart-as-admin(); } }
+            }
+            Line { }
+            SettingRow {
+                title: @tr("Profile files");
+                Button { text: @tr("Open folder"); clicked => { Ui.open-folder(); } }
+            }
+        }
+    }
+    Text { text: "Capswap " + Ui.version; color: Theme.quiet; font-size: 12px; }
+}
+
+// A slot that catches the next key you press.
+component Well inherits Rectangle {
+    in property <string> title;
+    in property <[Cap]> caps;
+    in property <Recording> which;
+    property <bool> live: Ui.recording == root.which;
+    horizontal-stretch: 1;
+    min-width: 200px;
+    height: 100px;
+    border-radius: 6px;
+    background: touch.has-hover && !root.live ? Theme.hover : Theme.well;
+    border-width: root.live || focus.has-focus ? 2px : 1px;
+    border-color: root.live ? Theme.accent : focus.has-focus ? Theme.text : Theme.stroke;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { Ui.record(root.which); }
+    VerticalLayout {
+        padding: 12px;
+        Text { text: root.title; color: Theme.quiet; font-size: 13px; }
+        HorizontalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            if root.live: Text { text: @tr("Press a key. Esc cancels."); color: Theme.accent; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+            if !root.live && root.caps.length > 0: Caps { caps: root.caps; size: 40px; }
+            if !root.live && root.caps.length == 0: Text { text: @tr("Click, then press a key"); color: Theme.text; font-size: 14px; vertical-alignment: center; }
+        }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { Ui.record(root.which); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { clicked => { Ui.record(root.which); } }
+}
+
+component KeyDialog inherits Dialog {
+    title: Ui.key-is-new ? @tr("Add key") : @tr("Edit key");
+    dialog-width: 560px;
+    dismissed => { Ui.close-dialog(); }
+    HorizontalLayout {
+        spacing: 12px;
+        Well { title: @tr("When you press"); caps: Ui.key-from; which: Recording.from; }
+        VerticalLayout { alignment: center; Icon { source: Icons.arrow; colorize: Theme.quiet; } }
+        Well { title: @tr("The app gets"); caps: Ui.key-to; which: Recording.to; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Text { text: @tr("Or send"); color: Theme.quiet; font-size: 13px; vertical-alignment: center; }
+        Button { text: @tr("Right click"); clicked => { Ui.pick-target("RButton"); } }
+        Button { text: @tr("Left click"); clicked => { Ui.pick-target("LButton"); } }
+        Button { text: @tr("Nothing"); clicked => { Ui.pick-target("none"); } }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        Segments {
+            options: [@tr("Hold"), @tr("Tap"), @tr("Toggle"), @tr("Repeat")];
+            current: Ui.key-mode;
+            chosen(i) => { Ui.key-mode = i; }
+        }
+        HorizontalLayout {
+            height: 24px;
+            spacing: 12px;
+            Text {
+                text: Ui.key-mode == 0 ? @tr("Stays down for as long as you hold it.")
+                    : Ui.key-mode == 1 ? @tr("One quick press, however long you hold it.")
+                    : Ui.key-mode == 2 ? @tr("Press once for down, press again for up.")
+                    : @tr("Again and again while you hold it, every {} ms.", Math.round(Ui.key-interval / 10) * 10);
+                color: Theme.quiet;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            if Ui.key-mode == 3: Slider { minimum: 20; maximum: 500; value <=> Ui.key-interval; }
+        }
+    }
+    LineEdit { placeholder-text: @tr("Note (optional)"); text <=> Ui.key-note; }
+    CheckBox { text: @tr("Also send the key I pressed"); checked <=> Ui.key-pass; }
+    if Ui.key-problem != "": Text { text: Ui.key-problem; color: Theme.danger; font-size: 13px; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        if !Ui.key-is-new: Button { text: @tr("Remove"); clicked => { Ui.remove-key(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Cancel"); clicked => { Ui.close-dialog(); } }
+        Button { text: @tr("Save"); primary: true; clicked => { Ui.save-key(); } }
+    }
+}
+
+component AppsDialog inherits Dialog {
+    title: @tr("Choose apps");
+    dialog-width: 560px;
+    dismissed => { Ui.close-dialog(); }
+    Text {
+        text: Ui.chosen-apps == 0 ? @tr("With nothing ticked, this profile works in every app.")
+            : @tr("Works in the ticked app." | "Works in the {n} ticked apps." % Ui.chosen-apps);
+        color: Theme.quiet;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: 230px;
+        background: Theme.well;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.stroke;
+        ScrollView {
+            x: 1px; y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            VerticalLayout {
+                alignment: start;
+                padding: 6px;
+                spacing: 2px;
+                for a[i] in Ui.app-rows: Rectangle {
+                    height: 36px;
+                    border-radius: 4px;
+                    background: t.has-hover ? Theme.hover : transparent;
+                    t := TouchArea { clicked => { Ui.choose-app(i, !a.chosen); } }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            CheckBox { text: a.exe; checked: a.chosen; toggled => { Ui.choose-app(i, self.checked); } }
+                        }
+                        Text { text: a.title; color: Theme.quiet; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        typed := LineEdit {
+            placeholder-text: @tr("Or type a name: game.exe, or part of a window title");
+            horizontal-stretch: 1;
+            accepted(text) => { Ui.add-app(text); self.text = ""; }
+        }
+        Button { text: @tr("Add"); enabled: typed.text != ""; clicked => { Ui.add-app(typed.text); typed.text = ""; } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: Ui.recording == Recording.app ? @tr("Click the app, or press Esc") : @tr("Pick by clicking it");
+            enabled: Ui.recording != Recording.app;
+            clicked => { Ui.record(Recording.app); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Cancel"); clicked => { Ui.close-dialog(); } }
+        Button { text: @tr("Save"); primary: true; clicked => { Ui.save-apps(); } }
+    }
+}
+
+component DetailsDialog inherits Dialog {
+    title: Ui.details-is-new ? @tr("New profile") : @tr("Rename");
+    dialog-width: 440px;
+    dismissed => { Ui.close-dialog(); }
+    name := LineEdit {
+        placeholder-text: @tr("Name");
+        text: Ui.details-name;
+        init => { self.focus(); self.select-all(); }
+        accepted => { Ui.save-details(self.text, description.text); }
+    }
+    description := LineEdit {
+        placeholder-text: @tr("Description (optional)");
+        text: Ui.details-description;
+        accepted => { Ui.save-details(name.text, self.text); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Cancel"); clicked => { Ui.close-dialog(); } }
+        Button { text: @tr("Save"); primary: true; enabled: name.text != ""; clicked => { Ui.save-details(name.text, description.text); } }
+    }
+}
+
+component DeleteDialog inherits Dialog {
+    title: @tr("Delete {}?", Ui.name);
+    dialog-width: 440px;
+    dismissed => { Ui.close-dialog(); }
+    Text { text: @tr("Its file goes to the Recycle Bin."); color: Theme.text; font-size: 14px; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Delete"); clicked => { Ui.delete-profile(); } }
+        Button { text: @tr("Cancel"); primary: true; clicked => { Ui.close-dialog(); } }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Capswap";
+    icon: @image-url("../assets/icon.svg");
+    preferred-width: 860px;
+    preferred-height: 560px;
+    min-width: 720px;
+    min-height: 520px;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable";
+    public function set-scheme(scheme: ColorScheme) { Palette.color-scheme = scheme; }
+    out property <color> title-bar: Theme.window;
+    out property <bool> dark: Theme.dark;
+    callback dark-changed();
+    changed dark => { self.dark-changed(); }
+
+    HorizontalLayout {
+        Sidebar { }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if Ui.message != "": HorizontalLayout {
+                padding: 12px;
+                padding-bottom: 0px;
+                Card {
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Icon { source: Icons.warning; colorize: Theme.warning; } }
+                        Text { text: Ui.message; color: Theme.text; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button { text: @tr("Close"); clicked => { Ui.close-message(); } }
+                    }
+                }
+            }
+            if Ui.page == Page.profile: ProfilePage { }
+            if Ui.page == Page.settings: SettingsPage { }
+        }
+    }
+    if Ui.open == Open.key: KeyDialog { width: 100%; height: 100%; }
+    if Ui.open == Open.apps: AppsDialog { width: 100%; height: 100%; }
+    if Ui.open == Open.details: DetailsDialog { width: 100%; height: 100%; }
+    if Ui.open == Open.delete: DeleteDialog { width: 100%; height: 100%; }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <bool> enabled: true;
+    callback open();
+    callback toggle();
+    callback quit();
+    icon: root.enabled ? @image-url("../assets/tray.png") : @image-url("../assets/tray-off.png");
+    tooltip: root.enabled ? "Capswap" : @tr("Capswap (off)");
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: @tr("Open Capswap"); activated => { root.open(); } }
+        MenuItem { title: root.enabled ? @tr("Turn off") : @tr("Turn on"); activated => { root.toggle(); } }
+        MenuSeparator { }
+        MenuItem { title: @tr("Quit"); activated => { root.quit(); } }
+    }
+}

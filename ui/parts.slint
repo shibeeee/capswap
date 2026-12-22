@@ -1,0 +1,220 @@
+import { Theme, Icons, Cap, Glyph } from "theme.slint";
+
+export component Icon inherits Image {
+    width: 20px;
+    height: 20px;
+    colorize: Theme.text;
+}
+
+// A physical looking key. It sinks when the real one is pressed.
+export component Keycap inherits Rectangle {
+    in property <Cap> cap;
+    in property <bool> pressed;
+    in property <length> size: 30px;
+    property <length> depth: root.size * 0.11;
+    property <length> travel: root.pressed ? root.depth * 0.75 : 0px;
+    animate travel { duration: 60ms; }
+
+    width: max(root.size, content.preferred-width + root.size * 0.6);
+    height: root.size;
+
+    Rectangle {
+        y: root.depth * 0.5;
+        height: parent.height - self.y;
+        border-radius: root.size * 0.17;
+        background: Theme.cap-side;
+    }
+    Rectangle {
+        y: root.travel;
+        height: parent.height - root.depth;
+        border-radius: root.size * 0.17;
+        background: Theme.cap-top;
+        border-width: 1px;
+        border-color: Theme.cap-edge;
+
+        content := HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2;
+            width: self.preferred-width;
+            spacing: 6px;
+            if root.cap.glyph != Glyph.none: VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: Icons.glyph(root.cap.glyph);
+                    colorize: Theme.text;
+                    width: root.size * 0.47;
+                    height: self.width;
+                }
+            }
+            Text {
+                text: root.cap.label;
+                color: Theme.text;
+                font-size: max(12px, root.size * 0.4);
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component Caps inherits HorizontalLayout {
+    in property <[Cap]> caps;
+    in property <bool> pressed;
+    in property <length> size: 30px;
+    spacing: 5px;
+    for cap in root.caps: VerticalLayout {
+        alignment: center;
+        Keycap { cap: cap; pressed: root.pressed; size: root.size; }
+    }
+}
+
+// A borderless button that shows itself when pointed at.
+export component QuietButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> label: root.text;
+    in property <bool> selected;
+    callback clicked;
+    out property <length> menu-x: root.absolute-position.x;
+
+    height: 36px;
+    min-width: root.text == "" ? 36px : 0px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: touch.pressed || touch.has-hover || root.selected ? Theme.hover : transparent;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.text;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    if root.selected: Rectangle {
+        x: 0px;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: root.text == "" ? 8px : 12px;
+        padding-right: self.padding-left;
+        spacing: 12px;
+        alignment: root.text == "" ? center : start;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; width: 18px; height: 18px; }
+        }
+        if root.text != "": Text { text: root.text; color: Theme.text; font-size: 14px; vertical-alignment: center; }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    border-radius: 4px;
+}
+
+export component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.stroke;
+}
+
+// One line on the settings page.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    min-height: 52px;
+    padding-left: 16px;
+    padding-right: 14px;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: root.title; color: Theme.text; font-size: 14px; }
+        if root.detail != "": Text { text: root.detail; color: Theme.quiet; font-size: 12px; wrap: word-wrap; }
+    }
+    VerticalLayout { alignment: center; @children }
+}
+
+// Choose one of a few.
+export component Segments inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback chosen(int);
+    height: 32px;
+    min-width: root.options.length * 76px;
+    border-radius: 4px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for option[i] in root.options: Rectangle {
+            width: (root.width - 4px - 2px * root.options.length) / root.options.length;
+            border-radius: 3px;
+            background: i == root.current ? Theme.chosen : t.has-hover ? Theme.hover : transparent;
+            border-width: f.has-focus ? 2px : 0px;
+            border-color: Theme.text;
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checkable: true;
+            accessible-checked: i == root.current;
+            accessible-action-default => { root.chosen(i); }
+            Text {
+                text: option;
+                font-size: 13px;
+                color: Theme.text;
+                font-weight: i == root.current ? 600 : 400;
+            }
+            f := FocusScope {
+                focus-on-click: false;
+                key-pressed(e) => {
+                    if e.text == " " || e.text == Key.Return { root.chosen(i); return accept; }
+                    reject
+                }
+            }
+            t := TouchArea { clicked => { root.chosen(i); } }
+        }
+    }
+}
+
+// A dialog inside the window, over a dimmed background.
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <length> dialog-width: 520px;
+    callback dismissed;
+    background: #00000066;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dismissed(); return accept; }
+            reject
+        }
+        Rectangle {
+            width: min(root.dialog-width, root.width - 48px);
+            height: min(body.preferred-height, root.height - 48px);
+            background: Theme.dialog;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            clip: true;
+            TouchArea { }
+            body := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text { text: root.title; color: Theme.text; font-size: 18px; font-weight: 600; }
+                @children
+            }
+        }
+    }
+}

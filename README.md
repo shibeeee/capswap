@@ -1,99 +1,80 @@
-# Remap
+<img src="assets/icon.svg" width="72" alt="">
 
-Press one key, your game gets another. Made for playing Hotline Miami on a laptop, works in any program.
+# Capswap
 
-<a href="https://www.autohotkey.com/"><img src="docs/get-autohotkey.svg" alt="1. Get AutoHotkey"></a>&nbsp;
-<a href="https://github.com/shibeeee/remap-with-AHK/archive/refs/heads/main.zip"><img src="docs/get-remap.svg" alt="2. Get Remap"></a>
+Turn any key or mouse button into another, only in the apps you choose.
 
-You need both. Then follow the [install steps](#install).
+<a href="https://github.com/shibeeee/remap-with-AHK/raw/main/downloads/Capswap.exe"><img src="docs/download.svg" alt="Download for Windows"></a>
 
-**No exe.** Remap is one [AutoHotkey](https://www.autohotkey.com/) script. You can open it in Notepad and read all of it before you run it.
+One file for Windows 10 and 11. There's nothing to install, just open it.
 
-![You press E, the game gets a right click](docs/press-e.svg)
+Windows may say it protected your PC, because the file isn't signed by a paid certificate. Click **More info**, then **Run anyway**. If you'd rather not, you can [build it yourself](#build-it).
 
-Throwing in Hotline Miami is on right click, and right clicking a trackpad mid-fight is painful. So `E` does it instead. That profile is included and already on.
+![Capswap with a profile that turns E into right click](docs/window.png)
 
-> **Playing online?** Some anti-cheat systems don't allow AutoHotkey. Check your game's rules first.
+## Use it
 
-## What it does
+1. Pick a profile on the left, or make one with **New profile**.
+2. Click **Choose apps** and tick your game. With nothing ticked, the profile works in every app.
+3. Click **Add key**, press the key you want to use, then press what it should send.
+4. Turn the profile on.
 
-- **Only where you want it.** Each profile works in the programs you choose and does nothing anywhere else.
-- **No typing key names.** Click **Press it**, then press the key, mouse button or combination.
-- **Your old key is blocked.** `E` doesn't also reach the game as an `E`, unless you ask for both.
-- **Nothing gets stuck.** Tab away while holding a key and it's let go for you.
-- **Plain text files.** Every profile is a small file you can read, edit and share.
+`F8` turns remapping on and off, `F9` opens the window. Closing the window keeps Capswap running next to the clock. To quit, right click its icon there.
 
-![The Remap window: profiles on the left, the selected profile's keys on the right](docs/window.png)
+<img src="docs/edit-key.png" width="640" alt="Editing a key">
 
-## Install
+- **Hold** keeps the new key down for as long as you hold yours.
+- **Tap** sends one quick press.
+- **Toggle** presses it down, and lets go when you press again.
+- **Repeat** presses it over and over while you hold.
 
-You need Windows and AutoHotkey **v2**. Version 1 won't work.
-
-1. Install [AutoHotkey v2](https://www.autohotkey.com/).
-2. Download [Remap](https://github.com/shibeeee/remap-with-AHK/archive/refs/heads/main.zip) and unzip it.
-3. Double click `Remap.ahk`. The window opens the first time.
-4. Start the game and press `E`.
-
-`F9` opens the window again and `F8` turns remapping on and off. You can change both in **Options**, where you can also have it start with Windows.
-
-To uninstall, untick **Start with Windows** if you turned it on, exit Remap from its tray icon and delete the folder.
+Your original key is blocked unless you tick **Also send the key I pressed**. Anything still held is let go when you switch to another app.
 
 ## Included profiles
 
-| Profile | On | What it does |
-|---|---|---|
-| Hotline Miami | Yes | `E` is right click. `Q` as left click and arrow keys as WASD are in there too, switched off |
-| Laptop trackpad | No | Right `Alt` is right click, everywhere |
-| Caps Lock to Ctrl | No | Caps Lock acts as Ctrl |
-| Arrow keys as WASD | No | Walk with the arrow keys. Choose your game before you turn it on |
-| No Windows key | No | Stops the Windows key from minimising your game |
+They're all off until you turn them on.
 
-Tick a profile to turn it on. If two use the same key, the one made for the program you're in wins.
-
-## Add your own
-
-<img src="docs/edit-key.png" width="448" alt="Editing a key: E sends RButton, which is right click">
-
-| How | What happens |
+| Profile | What it does |
 |---|---|
-| Hold | Down for as long as you hold it |
-| Tap | One quick press |
-| Toggle | Press for on, press again for off |
-| Turbo | Repeats while you hold it |
+| Arrow keys as WASD | For games that only read WASD |
+| Block the Windows key | No more leaving the game by accident |
+| Caps Lock to Ctrl | Caps Lock acts as Ctrl |
+| Clicks on the keyboard | Right `Alt` right clicks, right `Ctrl` middle clicks |
+| Mouse copy and paste | The two side buttons copy and paste |
+| Trackpad gaming | `E` right clicks, `Q` left clicks |
 
-## If nothing happens
+## If a game ignores it
 
-1. Press `F9`, pick the profile, then **Choose programs**, **Click on a window**, and click the game.
-2. If the game runs as administrator, right click `Remap.ahk` and run it as administrator too.
+If the game runs as administrator, use **Restart as administrator** in Settings. Some online games don't allow remapping tools, so check the rules before you play.
 
-If the trackpad stops moving while you hold a key, that's Windows ignoring your palm. Try the most sensitive setting under Settings, Bluetooth & devices, Touchpad. Not every laptop has it.
+If the trackpad freezes while you hold a key, that's Windows ignoring your palm. Raise the touchpad sensitivity in Windows Settings.
 
 ## Profile files
 
-They're in the `profiles` folder. Remap picks up your edits within a couple of seconds and keeps your comments.
+Profiles are text files in `%APPDATA%\Capswap\profiles`. Edits show up within a couple of seconds. To keep everything next to the exe instead, make a folder called `profiles` there.
 
 ```ini
 [profile]
-name        = Hotline Miami
-description = Throw and pick up with E instead of right click.
+name        = Trackpad gaming
+description = Click with E and Q.
 enabled     = yes
-match       = Hotline*.exe
+match       = game.exe
 
 [keys]
-e     = RButton          ; throw / pick up
-q     = LButton, off     ; attack with Q as well
+e = RButton
+q = LButton, off         ; Notes go here
 ```
 
-- **`match`** lists programs, separated by commas. `*` matches anything. Text that doesn't end in `.exe` is looked for in the window title. Empty means every program.
-- **`[keys]`** is `key you press = what the program gets, options`.
-- **Options** are `tap`, `toggle`, `turbo 60` (milliseconds), `pass` (also send the original key) and `off` (keep the line, do nothing).
-- **Targets** are any [AutoHotkey key name](https://www.autohotkey.com/docs/v2/KeyList.htm), a combination such as `Ctrl+c`, or `none` to block the key.
-- Write `;` `=` `,` `+` `[` as `Semicolon`, `Equals`, `Comma`, `Plus`, `LeftBracket`.
+`match` is a list of apps separated by commas. `*` matches anything, and text that doesn't end in `.exe` is looked for in the window title.
 
-## Tests
+After the key it sends, a line can have `tap`, `toggle`, `repeat 60` (milliseconds), `pass` (also send the original key) or `off`. Use `none` to block a key, and `Ctrl+c` for a combination.
 
-`tests/test.ahk` checks the file format and presses real keys into a stand-in game window. GitHub runs it on Windows for every change, and takes the screenshots above. It hasn't been tested in Hotline Miami itself yet.
+## Build it
+
+Install [Rust](https://rustup.rs) and run `cargo build --release`. The exe is in `target\release`.
+
+Every change is tested on Windows by pressing real keys into a test window.
 
 ## License
 
-[GPL-3.0](LICENSE). Not affiliated with Hotline Miami, its makers or AutoHotkey.
+[GPL-3.0](LICENSE)
