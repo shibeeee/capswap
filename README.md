@@ -4,7 +4,7 @@
 
 Turn any key or mouse button into another, only in the apps you choose.
 
-<a href="https://github.com/shibeeee/remap-with-AHK/raw/main/downloads/Capswap.exe"><img src="docs/download.svg" alt="Download for Windows"></a>
+<a href="https://github.com/shibeeee/capswap/raw/main/downloads/Capswap.exe"><img src="docs/download.svg" alt="Download for Windows"></a>
 
 One file for Windows 10 and 11. There's nothing to install, just open it.
 
